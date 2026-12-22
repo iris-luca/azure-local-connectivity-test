@@ -1375,6 +1375,8 @@ function New-Rule([string]$To, [int]$Port, [string]$Protocol, [string]$NeededFor
 function Get-AllRule {
     Get-RuleRow @(Get-Address (Get-Maker) | ForEach-Object { [pscustomobject]@{ Address = $_; Text = '' } })
     foreach ($u in $UntestedRules) { New-Rule $u.Rule $u.Port 'TCP' $u.Why 'yes' }
+    # With -KeyVault the vault stands in the table above under its own name.
+    if (-not $KeyVault) { New-Rule '*.vault.azure.net' 443 'TCP' 'deployment: your own key vault' 'yes' }
     New-Rule 'time.windows.com' 123 'UDP' 'clock, when you have no time server of your own'
 }
 

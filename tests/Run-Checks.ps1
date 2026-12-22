@@ -74,6 +74,9 @@ try {
     Check 'T-03' 'every wider rule covers its own name' (-not @($all | Where-Object { $_.Rule -ne $_.Name -and $_.Name -notlike $_.Rule }).Count) (@($all | Where-Object { $_.Rule -ne $_.Name -and $_.Name -notlike $_.Rule } | ForEach-Object { $_.Name }) -join ' ')
     Check 'T-04' 'a Dell server gets the address of Dell, an unknown maker gets none' (@($all | Where-Object { $_.Group -eq 'vendor' }).Count -eq 1 -and -not @(Get-Address '' | Where-Object { $_.Group -eq 'vendor' }).Count)
     $KeyVault = 'myvault'; $WitnessStorage = 'mywitness'
+    $vault = { @(Get-AllRule | Where-Object { $_.To -like '*vault.azure.net' } | ForEach-Object { $_.To }) -join ' ' }
+    $wasVault = $KeyVault; $KeyVault = ''; $said = & $vault; $KeyVault = 'myvault'; $said += " $(& $vault)"; $KeyVault = $wasVault
+    Check 'T-07' 'the list of all rules holds the key vault, with and without its name' ($said -eq '*.vault.azure.net myvault.vault.azure.net') $said
     Check 'T-05' 'the key vault and the storage account of the customer are added' ((@(Get-Address '' | Where-Object { $_.Group -eq 'own' } | ForEach-Object { $_.Name }) -join ' ') -eq 'myvault.vault.azure.net mywitness.blob.core.windows.net')
     $KeyVault = ''; $WitnessStorage = ''
     $usedCauses = @([regex]::Matches((Get-Content -LiteralPath $tool -Raw), "'FAIL' '([a-z-]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)

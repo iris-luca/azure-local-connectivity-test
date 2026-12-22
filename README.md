@@ -1,6 +1,6 @@
 # Azure Local: connectivity test for East US
 
-A node of Azure Local cannot be registered with Azure Arc, or its deployment stops, and the message says that a connection fails, for example to a container registry (`*.azurecr.io`, `mcr.microsoft.com`). This script runs on that node and tests every connection that the node needs in the region East US. It shows which connection fails and at which step, what that means, and who can solve it. It also writes the list of rules for your network team.
+A node of Azure Local cannot be registered with Azure Arc, or its deployment stops, and the message says that a connection fails, for example to a container registry (`*.azurecr.io`, `mcr.microsoft.com`). This script runs on that node and tests the connections that the node needs in the region East US, about 90 addresses. It shows which connection fails and at which step, what that means, and who can solve it. It also writes the list of rules for your network team.
 
 **Download:** [Test-AzLocalConnectivity.ps1](https://github.com/iris-luca/azure-local-connectivity-test/releases/latest/download/Test-AzLocalConnectivity.ps1)
 
@@ -8,8 +8,16 @@ It is one file. It installs nothing, changes no setting of the node, needs no si
 
 ## Run it
 
-1. On the new node, make the folder `C:\AzLocal` and copy the file into it. If the node cannot download it, see [Bring the file to a node without internet](#bring-the-file-to-a-node-without-internet).
-2. Sign in to the node as Administrator and open PowerShell. If the menu SConfig opens, choose 15. Then start:
+1. Sign in to the new node as Administrator and open PowerShell. If the menu SConfig opens, choose 15. Then load the file:
+
+   ```powershell
+   New-Item C:\AzLocal -ItemType Directory -Force
+   Invoke-WebRequest https://github.com/iris-luca/azure-local-connectivity-test/releases/latest/download/Test-AzLocalConnectivity.ps1 -OutFile C:\AzLocal\Test-AzLocalConnectivity.ps1 -UseBasicParsing
+   ```
+
+   If this fails, the node does not reach GitHub. That says nothing about Azure. Bring the file in another way: [Bring the file to a node without internet](#bring-the-file-to-a-node-without-internet).
+
+2. Start it:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File C:\AzLocal\Test-AzLocalConnectivity.ps1
@@ -38,7 +46,7 @@ If one of these fits your node, add it at the end of the line:
 | Part | What it tests |
 |---|---|
 | 1 This node | Network ports, address, gateway, the firewall of Windows, the hosts file |
-| 2 Names (DNS) | Every DNS server that is set on the node: does it answer, and are the answers right? |
+| 2 Names (DNS) | Every DNS server of the network ports in use: does it answer, and are the answers right? |
 | 3 Clock | Azure refuses a node with a wrong clock |
 | 4 Proxy and TLS | Is a proxy set, everywhere the same, and does it open the way? Is TLS 1.2 on? |
 | 5 Azure, East US | About 75 addresses, one step after the other: name, port, proxy, encryption, certificate, answer |
@@ -48,7 +56,7 @@ If one of these fits your node, add it at the end of the line:
 
 ## What you will see
 
-This is the end of the screen on a node behind a firewall that blocks two registries and opens the encryption of the sign-in:
+This is the end of the screen on a node behind a firewall that blocks three addresses of the registries and opens the encryption of the sign-in:
 
 ```text
 == RESULT
@@ -84,14 +92,14 @@ This is the end of the screen on a node behind a firewall that blocks two regist
   Rules-To-Ask-For.csv is a table.
 ```
 
-A point that ends with "(only a note)" does not stop the registration.
+A point that ends with "(only a note)" seldom stops the registration. Look at the notes when no other point is left.
 
 ## What the points mean
 
 | What you read | What is behind it | Who solves it |
 |---|---|---|
 | The network settings of this node are not right | The node has no address, its gateway does not answer, or two network ports have a gateway. Azure Local allows one | You |
-| A DNS server does not answer | The registration asks every DNS server that is set on the node. One dead server is enough to stop it | DNS or firewall team |
+| A DNS server does not answer | The registration asks every DNS server of the network ports in use. One dead server is enough to stop it | DNS or firewall team |
 | DNS does not know names of Microsoft | The DNS server does not forward to the internet, or a DNS filter hides the names | DNS team |
 | DNS gives a private or an empty address | A DNS filter, or private DNS zones for Azure Arc. Azure Local does not support an Azure Arc private link scope | DNS or Azure team |
 | The clock of this node is wrong | Sign-ins and certificates are refused | You |
@@ -121,7 +129,7 @@ Microsoft's own check lists this name in some versions and reports it as a warni
 | `northamerica-ats.his.arc.azure.com` | Identity service of Azure Arc | `*.his.arc.azure.com` |
 | `eastus2-gas.guestconfiguration.azure.com` | Extensions of Azure Arc | `*.guestconfiguration.azure.com` |
 
-Every run also writes `All-Rules-East-US.csv`. It holds all rules that a node in East US needs, for a team that wants to set up everything at once. See also Microsoft's page on the [firewall requirements of Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements).
+Every run also writes `All-Rules-East-US.csv`. It holds all rules that a node in East US needs, for a team that wants to set up everything at once. With `-KeyVault <name>` it names your own key vault in place of `*.vault.azure.net`. See also Microsoft's page on the [firewall requirements of Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements).
 
 ## The files of a run
 
@@ -144,6 +152,7 @@ The script ends with 0 when it found no fault, with 1 when there are points to s
 Any way is fine: a USB stick, a virtual CD of the server's management board (iDRAC, iLO), or the network. From a Windows PC in the same network, these lines copy the file to the node, start the test there and bring the report back. Open PowerShell as Administrator in the folder with the file, and put the address of your node in place of `10.0.0.15`:
 
 ```powershell
+Start-Service WinRM
 Set-Item WSMan:\localhost\Client\TrustedHosts 10.0.0.15 -Concatenate -Force
 $node = New-PSSession 10.0.0.15 -Credential Administrator
 Invoke-Command $node { New-Item C:\AzLocal -ItemType Directory -Force | Out-Null }
@@ -152,7 +161,7 @@ Invoke-Command $node { powershell -ExecutionPolicy Bypass -File C:\AzLocal\Test-
 Copy-Item C:\AzLocal\Connectivity . -Recurse -FromSession $node
 ```
 
-The first line changes a setting of your PC, not of the node: it lets your PC sign in to this address.
+The first two lines change your PC, not the node: they start the service for remote work and let your PC sign in to this address.
 
 ## Good to know
 
