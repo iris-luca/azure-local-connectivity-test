@@ -1,0 +1,73 @@
+#region START =========================================================================================================
+$PartText = @{
+    1 = 'This node', 'Has the node an address and a gateway that answers, and does it block anything itself?'
+    2 = 'Names (DNS)', 'Does every DNS server of this node answer, and are the answers right?'
+    3 = 'Clock', 'Azure refuses a node with a wrong clock.'
+    4 = 'Proxy and TLS', 'Is a proxy set, everywhere the same, and does it answer? Is TLS 1.2 on?'
+    5 = 'Azure, region East US', 'Tests every address that Azure Local needs: name, port, proxy, encryption, certificate, answer.'
+    6 = 'Container registries (ACR and MCR)', 'Tests the registries and really loads a small file, as the deployment does it.'
+    7 = 'Local network', 'Domain controllers and other nodes. The deployment needs them, the registration does not.'
+    8 = 'Azure Arc on this node', 'What the registration itself and the Arc agent say.'
+}
+
+# The parts that were asked for, one after the other. A part that breaks does not stop the others.
+function Invoke-AllParts {
+    foreach ($n in @($Chosen | ForEach-Object { [int]$_ })) {
+        $script:PartNo = $n
+        Write-Head "PART $n of 8: $($PartText[$n][0])"
+        Write-Marked 'Purpose  ' $PartText[$n][1]
+        try { & "Invoke-Part$n" }
+        catch { Add-Fail "Part $n stopped before its end: $(Get-ErrorText $_) (line $($_.InvocationInfo.ScriptLineNumber) of the script)" 'tool' }
+    }
+}
+
+function Start-Test {
+    $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    $script:IsAdmin = $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($script:Way -and $script:Way -notmatch '^http://[^/:]+:\d+/?$') {
+        Write-Marked 'STOP  ' "-Proxy must look like http://proxy.contoso.com:8080. Azure Local takes no proxy with https:// and none with a password." Red
+        return 2
+    }
+    if (-not $Chosen.Count -or @($Chosen | Where-Object { "$_" -notmatch '^[1-8]$' }).Count) {
+        Write-Marked 'STOP  ' '-Part takes numbers from 1 to 8, such as -Part 5 or -Part 2,5.' Red
+        return 2
+    }
+    if ($ArcGateway -and $ArcGateway -notmatch '^https://') { $script:ArcGateway = "https://$ArcGateway" }
+    $place = Join-Path $Folder "$env:COMPUTERNAME-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))"
+    try { $null = New-Item -ItemType Directory -Path $place -Force } catch { $null = $_ }
+    if (-not (Test-Path -LiteralPath $place -PathType Container)) {
+        Write-Marked 'STOP  ' "The folder for the report cannot be made: $place. Give another one with -Folder." Red
+        return 2
+    }
+    try { $null = Start-Transcript -Path (Join-Path $place 'Screen.log') } catch { $null = $_ }
+    try {
+        Write-Head "Test-AzLocalConnectivity 1.0.0: $env:COMPUTERNAME, region East US"
+        Write-Say 'This test changes nothing on the node.'
+        # The address of the node and its proxy are needed by every part, also when parts 1 and 4 do not run.
+        if ($Chosen -notcontains '1') { Set-FromAddress }
+        if (-not $script:Way) { Set-WayFromNode }
+        Invoke-AllParts
+        $problems = @(Get-Problem)
+        $rules = @(Get-RuleRow @($Tested | Where-Object { $_.State -ne 'OK' -and $_.Cause -in $WallCauses }))
+        Show-Result $problems $rules
+        Save-Report $place $problems $rules
+        Write-Host ''
+        Write-Say "The report: $(Join-Path $place 'Connectivity-Report.html')"
+        Write-Say "Everything of this run: $place"
+    }
+    finally { try { $null = Stop-Transcript } catch { $null = $_ } }
+    if (@($problems | Where-Object { $_.Hard }).Count) { return 1 }
+    return 0
+}
+function Set-FromAddress {
+    $way = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 @Quiet | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })[0]
+    if ($way) { $script:From = @(Get-NetIPAddress -InterfaceIndex $way.ifIndex -AddressFamily IPv4 @Quiet | ForEach-Object { $_.IPAddress })[0] }
+}
+function Set-WayFromNode {
+    $set = @(Get-ProxyPlace | Where-Object { $_.Server })
+    if ($set.Count) { $script:Way = Get-NodeWay $set; Write-Say "The tests go through the proxy of this node: $script:Way" }
+}
+
+# Loaded with a dot in front (. .\Test-AzLocalConnectivity.ps1), the script only offers its functions. The checks use that.
+if ($MyInvocation.InvocationName -ne '.') { exit [int]@(Start-Test)[-1] }
+#endregion

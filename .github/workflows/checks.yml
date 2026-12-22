@@ -1,0 +1,22 @@
+# Runs on every pull request: does the built script fit its source, and do all checks pass in both versions of PowerShell?
+name: checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The built script fits src/
+        run: python build.py --check
+      - name: The checks in Windows PowerShell 5.1
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\Run-Checks.ps1
+      - name: The checks in PowerShell 7
+        shell: cmd
+        run: pwsh -NoProfile -File tests\Run-Checks.ps1
