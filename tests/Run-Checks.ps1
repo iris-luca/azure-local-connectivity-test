@@ -24,9 +24,13 @@ function Get-One($Target, [string]$Way = '') { $r = @(Invoke-Probe @($Target) $W
 
 # ---- the fake network. The names of the real servers lead to addresses 127.x.x.x here.
 $plain = $ProbeCode.ToString()
-$ask = '[System.Net.Dns]::GetHostAddressesAsync($goal)'
-if (([regex]::Matches($plain, [regex]::Escape($ask))).Count -ne 1) { throw 'the probe looks up names in another way now: mend this check' }
-$ProbeCode = [scriptblock]::Create($plain.Replace($ask, '[FakeDns]::Ask($goal)'))
+$fakes = @{ '[System.Net.Dns]::GetHostAddressesAsync($goal)' = '[FakeDns]::Ask($goal)'
+    'ConnectAsync($ip, $goalPort)' = 'ConnectAsync($ip, [FakeDns]::Port("$ip", $goalPort))' }
+foreach ($real in $fakes.Keys) {
+    if (([regex]::Matches($plain, [regex]::Escape($real))).Count -ne 1) { throw "the probe has changed: mend this check ($real)" }
+    $plain = $plain.Replace($real, $fakes[$real])
+}
+$ProbeCode = [scriptblock]::Create($plain)
 $realPrivate = ${function:Test-PrivateIp}
 $names = @(Get-Address 'Dell' | ForEach-Object { $_.Name }) + @(Get-Address 'HPE' | Where-Object { $_.Group -eq 'vendor' } | ForEach-Object { $_.Name }) + 'good.test', '*.servicebus.windows.net' | Select-Object -Unique
 $now = [DateTimeOffset]::UtcNow
@@ -55,11 +59,11 @@ $pages['^busy'] = & $page '503 Service Unavailable' '' 'try later'
 $pages['^filter'] = & $page '403 Forbidden' '' '<html>FortiGuard Intrusion Prevention - Access Blocked</html>'
 $pages['^odd'] = & $page '200 OK' '' '<html>Welcome to the hotel</html>'
 $servers = New-Object System.Collections.ArrayList
-$start = { param([string]$Ip, [int]$Port, [string]$Mode, $Cert) $s = New-Object FakeServer $Ip, $Port, $Mode, $Cert; $null = $servers.Add($s); $s }
+$start = { param([string]$Ip, [int]$Port, [string]$Mode, $Cert)
+    $s = New-Object FakeServer $Ip, 0, $Mode, $Cert; $null = $servers.Add($s)
+    if ($Port) { [FakeDns]::Ports["${Ip}:$Port"] = $s.Port }
+    $s }
 $map = [FakeDns]::Map
-# The fake servers of the whole run need fixed ports, so two runs on one computer take turns.
-$turn = New-Object System.Threading.Mutex $false, 'azlc-checks'
-try { $null = $turn.WaitOne() } catch [System.Threading.AbandonedMutexException] { Write-Verbose 'The run before was stopped.' }
 
 try {
     # ==== the table of the addresses
@@ -268,7 +272,6 @@ try {
 }
 finally {
     foreach ($s in $servers) { $s.Dispose() }
-    $turn.ReleaseMutex()
     if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
 Write-Host "`n$($count.Good) of $($count.Good + $count.Bad) checks passed, PowerShell $($PSVersionTable.PSVersion)"

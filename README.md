@@ -56,28 +56,32 @@ This is the end of the screen on a node behind a firewall that blocks two regist
   The registration with Azure Arc stops on 4 of the others.
 
   1. The encryption is opened on the way (TLS inspection)
-     What it means  A device between this node and Azure opens the encrypted connection and closes it again with a
-                    certificate of its own. Azure Local does not support this, and the registration stops.
+     What it means  A device between this node and Azure opens the encrypted
+                    connection and closes it again with a certificate of its own.
+                    Azure Local does not support this, and the registration stops.
      Who            The team for the firewall or the proxy
-     What to do     Switch the inspection off for the address of this node, or at least for all names in the list for the
-                    network team.
-     - graph.microsoft.com:443 the certificate was made by CN=Contoso Firewall CA, O=Contoso Ltd, not by a
-       public authority
-     - login.microsoftonline.com:443 the certificate was made by CN=Contoso Firewall CA, O=Contoso Ltd, not by
-       a public authority
+     What to do     Switch the inspection off for the address of this node, or at
+                    least for all names in the list for the network team.
+     - graph.microsoft.com:443 the certificate was made by CN=Contoso Firewall CA,
+       O=Contoso Ltd, not by a public authority
+     - login.microsoftonline.com:443 the certificate was made by CN=Contoso
+       Firewall CA, O=Contoso Ltd, not by a public authority
 
   2. A firewall drops the connection
-     What it means  The name is known, but nobody answers on the port: the packets vanish on the way.
+     What it means  The name is known, but nobody answers on the port: the packets
+                    vanish on the way.
      Who            The team for the firewall
-     What to do     Allow the names in the list for the network team, from the address of this node.
+     What to do     Allow the names in the list for the network team, from the
+                    address of this node.
      - eastus.data.mcr.microsoft.com:443 nobody answers on port 443 (203.0.113.9)
      - ecpacr.azurecr.io:443 nobody answers on port 443 (203.0.113.9)
-     - hciarcvmscontainerregistry.azurecr.io:443 nobody answers on port 443 (203.0.113.9)
-     - Test download: the registry sends this node to eastus.data.mcr.microsoft.com for its files, and that
-       fails: nobody answers on port 443 (203.0.113.9)
+     - hciarcvmscontainerregistry.azurecr.io:443 nobody answers on port 443
+       (203.0.113.9)
+     - Test download: the registry sends this node to eastus.data.mcr.microsoft.com
+       for its files, and that fails: nobody answers on port 443 (203.0.113.9)
 
-  For the network team, 5 rules: Rules-To-Ask-For.txt is a text for a mail, Rules-To-Ask-For.csv is a
-  table.
+  For the network team, 5 rules: Rules-To-Ask-For.txt is a text for a mail,
+  Rules-To-Ask-For.csv is a table.
 ```
 
 A point that ends with "(only a note)" does not stop the registration.

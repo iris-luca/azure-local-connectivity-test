@@ -10,6 +10,9 @@ using System.Text; using System.Text.RegularExpressions; using System.Threading;
 public static class FakeDns {
     public static Dictionary<string, string> Map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     public static string Default = "";
+    // A server here listens on any free port, because 80 and 443 can be taken. This says which one stands for the real port.
+    public static Dictionary<string, int> Ports = new Dictionary<string, int>();
+    public static int Port(string ip, int port) { int to; return Ports.TryGetValue(ip + ":" + port, out to) ? to : port; }
     public static Task<IPAddress[]> Ask(string name) {
         string to;
         if (!Map.TryGetValue(name, out to)) to = Default;
