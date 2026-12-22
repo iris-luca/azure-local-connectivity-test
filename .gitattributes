@@ -1,0 +1,5 @@
+# The script is for Windows: its lines end with CR LF, also in the files that GitHub packs.
+*.ps1  text eol=crlf
+*.py   text eol=lf
+*.md   text eol=lf
+*.yml  text eol=lf
