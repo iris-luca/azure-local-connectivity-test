@@ -1,7 +1,7 @@
 #region START =========================================================================================================
 $PartText = @{
     1 = 'This node', 'Has the node an address and a gateway that answers, and does it block anything itself?'
-    2 = 'Names (DNS)', 'Does every DNS server of this node answer, and are the answers right?'
+    2 = 'Names (DNS)', 'Does every DNS server give a right address for every name? If not: which zone or which server is the reason?'
     3 = 'Clock', 'Azure refuses a node with a wrong clock.'
     4 = 'Proxy and TLS', 'Is a proxy set, everywhere the same, and does it answer? Is TLS 1.2 on?'
     5 = 'Azure, region East US', 'Tests every address that Azure Local needs: name, port, proxy, encryption, certificate, answer.'
@@ -32,17 +32,23 @@ function Start-Test {
         Write-Marked 'STOP  ' '-Part takes numbers from 1 to 8, such as -Part 5 or -Part 2,5.' Red
         return 2
     }
+    $wrong = Get-WrongName
+    if ($wrong) { Write-Marked 'STOP  ' $wrong Red; return 2 }
     if ($ArcGateway -and $ArcGateway -notmatch '^https://') { $script:ArcGateway = "https://$ArcGateway" }
     $place = Join-Path $Folder "$env:COMPUTERNAME-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))"
-    try { $null = New-Item -ItemType Directory -Path $place -Force } catch { $null = $_ }
+    # Two runs can start in the same second, such as one for every DNS server. Each gets a folder of its own.
+    foreach ($p in $place, "$place-$PID") { try { $null = New-Item -ItemType Directory -Path $p; $place = $p; break } catch { $null = $_ } }
     if (-not (Test-Path -LiteralPath $place -PathType Container)) {
         Write-Marked 'STOP  ' "The folder for the report cannot be made: $place. Give another one with -Folder." Red
         return 2
     }
+    $script:Place = $place
+    $script:NameRows = @(); $script:NameItems = @(); $script:NameDead = @(); $script:Caught = $false; $Outside.Clear()
     try { $null = Start-Transcript -Path (Join-Path $place 'Screen.log') } catch { $null = $_ }
     try {
-        Write-Head "Test-AzLocalConnectivity 1.0.0: $env:COMPUTERNAME, region East US"
-        Write-Say 'This test changes nothing on the node.'
+        Write-Head "Test-AzLocalConnectivity 1.1.0: $env:COMPUTERNAME, region East US"
+        if ($Fix) { Write-Say 'With -Fix, part 2 can change the DNS settings of this node. It asks before each change.' }
+        else { Write-Say 'This test changes nothing on the node.' }
         # The address of the node and its proxy are needed by every part, also when parts 1 and 4 do not run.
         if ($Chosen -notcontains '1') { Set-FromAddress }
         if (-not $script:Way) { Set-WayFromNode }
@@ -58,6 +64,26 @@ function Start-Test {
     finally { try { $null = Stop-Transcript } catch { $null = $_ } }
     if (@($problems | Where-Object { $_.Hard }).Count) { return 1 }
     return 0
+}
+# What was given for part 2, before anything is asked. A wrong name or address would look like a fault of the DNS server.
+function Get-WrongName {
+    $ip = $null
+    if ($Unknown) { return "This script has no parameter $Unknown. All of them: Get-Help .\Test-AzLocalConnectivity.ps1 -Detailed" }
+    $name = '^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$'
+    foreach ($s in $DnsServer) { if (-not [System.Net.IPAddress]::TryParse($s, [ref]$ip)) { return "-DnsServer takes addresses such as 10.0.0.1, not: $s" } }
+    foreach ($n in $ExtraName) {
+        if ($n -notmatch $name -or $n -notmatch '\.' -or [System.Net.IPAddress]::TryParse($n, [ref]$ip)) {
+            return "-ExtraName takes whole names such as updates.contoso.com, not: $n"
+        }
+    }
+    if ($Domain -and $Domain -notmatch $name) { return "-Domain takes the name of your domain, such as contoso.com, not: $Domain" }
+    if ($ClusterName -and $ClusterName -notmatch '^[a-z0-9][a-z0-9-]{0,14}$') {
+        return "-ClusterName takes a name of up to 15 letters and digits, not: $ClusterName"
+    }
+    if ($Chosen -notcontains '2' -and ($DnsServer.Count -or $ExtraName.Count -or $ClusterName -or $WatchMinutes -or $Fix)) {
+        return '-DnsServer, -ExtraName, -ClusterName, -WatchMinutes and -Fix belong to part 2. Add it, such as -Part 2.'
+    }
+    return ''
 }
 function Set-FromAddress {
     $way = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 @Quiet | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })[0]

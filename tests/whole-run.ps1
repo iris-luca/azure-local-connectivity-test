@@ -20,7 +20,7 @@ Invoke-Whole
 $titles = @([regex]::Matches($Screen, '(?m)^\s+\d+\. +(.+)$') | ForEach-Object { $_.Groups[1].Value })
 Check 'W-03' 'a bad firewall: four causes, in the order in which they are solved' (($titles -join '|') -eq (@('dns-name', 'inspect', 'wall-drop', 'wall-name' | ForEach-Object { $Causes[$_].Title }) -join '|')) ($titles -join ' | ')
 $rules = @(Import-Csv (Join-Path $Dir 'Rules-To-Ask-For.csv'))
-Check 'W-04' 'the rules: each one once, and the wide rule instead of single names' (@($rules | Where-Object { $_.To -eq '*.his.arc.azure.com' }).Count -eq 1 -and @($rules | Where-Object { $_.To -eq '*.data.mcr.microsoft.com' }).Count -eq 1 -and $rules.Count -eq 7) (@($rules | ForEach-Object { $_.To }) -join ' ')
+Check 'W-04' 'the rules: each one once, the wide rule instead of single names, and none for a name that DNS does not give' (@($rules | Where-Object { $_.To -eq '*.his.arc.azure.com' }).Count -eq 1 -and @($rules | Where-Object { $_.To -eq '*.data.mcr.microsoft.com' }).Count -eq 1 -and $rules.Count -eq 6 -and $Screen -match 'DNS gives no right address for 1 of') (@($rules | ForEach-Object { $_.To }) -join ' ')
 $text = Get-Content -LiteralPath (Join-Path $Dir 'Rules-To-Ask-For.txt') -Raw
 Check 'W-05' 'the text for the network team names the node, the rules and the inspection' ($text.Contains("address $script:From.") -and $text -match 'hciarcvmscontainerregistry\.azurecr\.io' -and $text -match 'TLS inspection') $text
 $html = Get-Content -LiteralPath (Join-Path $Dir 'Connectivity-Report.html') -Raw
@@ -56,3 +56,8 @@ Check 'W-13' 'a proxy in a wrong form: one clear line and the end number 2' ($LA
 $file = Join-Path $temp 'a-file'; Set-Content -LiteralPath $file -Value 'x'
 $said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -Folder "$file\sub" 2>&1 | Out-String
 Check 'W-14' 'a folder that cannot be made: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +The folder for the report') "$LASTEXITCODE $said"
+$said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -DnsServers 10.0.0.1 -Folder $out 2>&1 | Out-String
+Check 'W-16' 'a parameter that does not exist: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +This script has no parameter -DnsServers') "$LASTEXITCODE $said"
+foreach ($i in 0..3) { $null = New-Item -ItemType Directory -Path (Join-Path $out "$env:COMPUTERNAME-$([DateTime]::Now.AddSeconds($i).ToString('yyyyMMdd-HHmmss'))") -Force }
+$Chosen = , 1; $null = Start-Test 6>$null
+Check 'W-17' 'two runs in the same second write into two folders' (Test-Path -Path (Join-Path $out "*-$PID\Connectivity-Report.html")) "$(@(Get-ChildItem $out).Name)"

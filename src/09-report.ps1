@@ -1,24 +1,26 @@
 #region THE RESULT ====================================================================================================
 # What is wrong, in the order in which it is solved, and what to ask for. Then the files.
 function Get-Problem {
+    $all = @(foreach ($key in $Causes.Keys) { Get-ProblemOf $key })
     $n = 0
-    foreach ($key in $Causes.Keys) {
-        $mine = @($Findings | Where-Object { $_.Cause -eq $key })
-        if (-not $mine.Count) { continue }
-        $n++
-        $c = $Causes[$key]
-        $do = $c.Do
-        if ($key -eq 'arc' -and $script:Connected) {
-            $do = 'This node is connected to Azure, so the registration itself is done. When the same error comes again, open a case with Microsoft.'
-        }
-        [pscustomobject]@{ No = $n; Key = $key; Hard = [bool]@($mine | Where-Object { $_.State -eq 'FAIL' }).Count
-            Title = $c.Title; Means = $c.Means; Who = $c.Who; Do = $do; Lines = @($mine | ForEach-Object { $_.Text } | Select-Object -Unique) }
+    foreach ($p in @($all | Where-Object { $_.Hard }) + @($all | Where-Object { -not $_.Hard })) { $n++; $p.No = $n; $p }      # notes come last
+}
+function Get-ProblemOf([string]$Key) {
+    $mine = @($Findings | Where-Object { $_.Cause -eq $Key })
+    if (-not $mine.Count) { return }
+    $c = $Causes[$Key]
+    $do = $c.Do
+    if ($Key -eq 'arc' -and $script:Connected) {
+        $do = 'This node is connected to Azure, so the registration itself is done. When the same error comes again, open a case with Microsoft.'
     }
+    [pscustomobject]@{ No = 0; Key = $Key; Hard = [bool]@($mine | Where-Object { $_.State -eq 'FAIL' }).Count
+        Title = $c.Title; Means = $c.Means; Who = $c.Who; Do = $do; Lines = @($mine | ForEach-Object { $_.Text } | Select-Object -Unique) }
 }
 
 # The rules for the network team: every name that failed on the way, each rule once.
-$WallCauses = 'wall-drop', 'wall-refuse', 'wall-name', 'wall-part', 'blocked-page', 'no-answer', 'inspect', 'proxy-refuse', 'dns-name'
-$NeedShort = [ordered]@{ register = 'registration'; note = 'registration (only a warning)'; deploy = 'deployment'; later = 'running cluster' }
+$WallCauses = 'wall-drop', 'wall-refuse', 'wall-name', 'wall-part', 'blocked-page', 'no-answer', 'inspect', 'proxy-refuse'
+$NeedShort = [ordered]@{ register = 'registration'; note = 'registration (only a warning)'; deploy = 'deployment'; later = 'running cluster'
+    seen = 'seen on a running cluster'; asked = 'you asked for it' }
 function Get-RuleRow($Rows) {
     foreach ($g in @($Rows | Group-Object { "$($_.Address.Rule)|$($_.Address.Port)" })) {
         $first = $g.Group[0]
@@ -64,6 +66,13 @@ function Show-Result($Problems, $Rules) {
         $many = if ($Rules.Count -eq 1) { '1 rule' } else { "$($Rules.Count) rules" }
         Write-Say "For the network team, ${many}: Rules-To-Ask-For.txt is a text for a mail, Rules-To-Ask-For.csv is a table."
     }
+    $lost = @($Tested | Where-Object { $_.State -eq 'FAIL' -and $_.Cause -like 'dns-*' }).Count
+    if ($lost) { Write-Say "DNS gives no right address for $lost of the addresses, so the way to them is not tested. Test again when DNS is repaired." }
+    if (Test-DnsAsk) {
+        Write-Host ''
+        Write-Say 'For the DNS team: DNS-To-Ask-For.txt is a text for a mail. It says where each name breaks, how to see it, and how to repair it.'
+    }
+    if ($NameItems.Count) { Write-Say "The whole list of what must be looked up: DNS-Names.txt ($($NameItems.Count) names, and the domains behind them)." }
 }
 function Show-Problem($Problem) {
     Write-Host ''
@@ -85,7 +94,6 @@ function Get-RuleText($Rules) {
     ''
     'Allow them by name, not by single IP addresses: Azure changes the addresses all the time.'
     'Switch TLS inspection (HTTPS inspection) off for these names. Azure Local does not support it.'
-    if (@($Rules | Where-Object { $_.Seen -match 'DNS' }).Count) { 'Some of the names are not known in DNS. The DNS servers of the node must resolve them.' }
     "Microsoft's list: https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements"
 }
 
@@ -105,6 +113,7 @@ function Save-Report([string]$Place, $Problems, $Rules) {
         Set-Content -LiteralPath (Join-Path $Place 'Rules-To-Ask-For.txt') -Value @(Get-RuleText $Rules) -Encoding UTF8
     }
     Save-Table @(Get-AllRule | Select-Object From, To, Port, Protocol, NeededFor, NoTlsInspection) (Join-Path $Place 'All-Rules-East-US.csv')
+    Save-NameFiles $Place
     Set-Content -LiteralPath (Join-Path $Place 'Connectivity-Report.html') -Value (Get-Page $Problems $Rules $rows) -Encoding UTF8
 }
 function Save-Table($Rows, [string]$File) { Set-Content -LiteralPath $File -Value @($Rows | ConvertTo-Csv @NoType) -Encoding UTF8 }
@@ -113,7 +122,8 @@ if ($PSVersionTable.PSVersion.Major -lt 6) { $NoType.NoTypeInformation = $true }
 
 # The report as one web page. Every text goes through Get-Safe, so that nothing in it can act as HTML.
 function Get-Safe([string]$Text) { return [System.Net.WebUtility]::HtmlEncode($Text) }
-$ColumnText = @{ NeededFor = 'Needed for'; Seen = 'What was seen'; What = 'What was seen'; To = 'Allow'; Tls = 'TLS'; Certificate = 'Certificate made by' }
+$ColumnText = @{ NeededFor = 'Needed for'; Seen = 'What was seen'; What = 'What was seen'; To = 'Allow'; Tls = 'TLS'; Certificate = 'Certificate made by'
+    BreaksAt = 'Breaks at'; HeldBy = 'Held by' }
 function Get-Table($Rows, [string[]]$Columns) {
     $head = @($Columns | ForEach-Object { "<th>$(Get-Safe $(if ($ColumnText[$_]) { $ColumnText[$_] } else { $_ }))</th>" }) -join ''
     $body = @(foreach ($r in $Rows) {
@@ -143,6 +153,7 @@ function Get-Page($Problems, $Rules, $Rows) {
         $page += "<h2>Rules to ask for</h2><p>From $from. Allow them by name, without TLS inspection.</p>"
         $page += Get-Table $Rules @('To', 'Port', 'Protocol', 'NeededFor', 'Seen')
     }
+    $page += Get-NamePage
     $found = @($Findings | Where-Object { $_.Part -notin 5, 6 -or -not $_.Item } | Select-Object @{ n = 'Result'; e = { $_.State } }, Part, Text)
     $page += '<h2>What the parts found</h2>', (Get-Table $found @('Result', 'Part', 'Text'))
     if ($Rows.Count) {
@@ -151,9 +162,20 @@ function Get-Page($Problems, $Rules, $Rows) {
         $page += "<h2>All $($Rows.Count) addresses, $bad blocked</h2>"
         $page += Get-Table $sorted @('Result', 'Name', 'Port', 'What', 'NeededFor', 'Addresses', 'Tls', 'Certificate')
     }
-    $page += '<p class="small">Made by Test-AzLocalConnectivity.ps1 1.0.0. This page holds names and addresses of your network, and lines from the log ' +
+    $page += '<p class="small">Made by Test-AzLocalConnectivity.ps1 1.1.0. This page holds names and addresses of your network, and lines from the log ' +
         'of the Arc agent. Screen.log also holds the name of your account. Read them before you send them to somebody.</p></body></html>'
     return ($page -join "`n")
+}
+# The names that fail, with one column for every DNS server.
+function Get-NamePage {
+    if (-not $NameItems.Count) { return }
+    $servers = @(Get-TestedServer)
+    $bad = @(Get-NameTable | Where-Object { $_.Result -ne 'OK' } | Sort-Object { @('FAIL', 'NOTE').IndexOf($_.Result) })
+    $safe = Get-Safe ($servers -join ', ')
+    if (-not $bad.Count) { return "<h2>DNS</h2><p>All $($NameItems.Count) names have a right address on every DNS server: $safe.</p>" }
+    "<h2>DNS: $($bad.Count) of $($NameItems.Count) names without a right address</h2><p>One column for every DNS server. The text for the DNS team is in " +
+    'DNS-To-Ask-For.txt, the whole list of names in DNS-Names.txt.</p>'
+    Get-Table $bad (@('Result', 'Name') + $servers + @('BreaksAt', 'Zone', 'HeldBy'))
 }
 $PageStyle = @'
 body{font:15px/1.5 "Segoe UI",system-ui,sans-serif;margin:32px auto;max-width:1180px;padding:0 20px;color:#1d2733;background:#fff}

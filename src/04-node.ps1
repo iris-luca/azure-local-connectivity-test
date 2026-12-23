@@ -76,10 +76,15 @@ function Test-OwnWall {
 }
 
 # The hosts file wins over DNS. An old entry for a name of Microsoft leads to a wrong server.
+$HostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+$HostsWords = 'microsoft|azure|windows|digicert|globalsign|msft|visualstudio'
+function Get-HostsLine([switch]$All) {
+    $lines = @(Get-Content -LiteralPath $HostsFile @Quiet | ForEach-Object { ($_ -replace '#.*', '').Trim() } | Where-Object { $_ })
+    return @($lines | Where-Object { $All -or $_ -match $HostsWords })
+}
 function Test-HostsFile {
-    $file = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
-    $lines = @(Get-Content $file @Quiet | ForEach-Object { ($_ -replace '#.*', '').Trim() } | Where-Object { $_ })
-    $bad = @($lines | Where-Object { $_ -match 'microsoft|azure|windows|digicert|globalsign|msft|visualstudio' })
+    $lines = @(Get-HostsLine -All)
+    $bad = @(Get-HostsLine)
     if ($bad.Count) { Add-Fail "The hosts file has $($bad.Count) entries for names of Microsoft: $(@($bad | Select-Object -First 3) -join '; ')" 'node-hosts' }
     elseif ($lines.Count) { Add-Note "The hosts file has $($lines.Count) entries, none for a name of Microsoft." }
     else { Add-Ok 'The hosts file is empty.' }

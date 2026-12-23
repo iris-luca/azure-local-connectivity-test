@@ -6,7 +6,7 @@
 import pathlib
 import sys
 
-VERSION, DATE = "1.0.0", "22 December 2026"
+VERSION, DATE = "1.1.0", "23 December 2026"
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "Test-AzLocalConnectivity.ps1"
 
