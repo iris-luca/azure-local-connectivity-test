@@ -30,7 +30,7 @@ function Get-NameFix($Places) {
         Back = $(if ($old.Count -and -not (Test-DhcpDns $index)) { & $set $index $old } else { & $none $index }) }
 }
 # The lines of the hosts file that hold nothing but names of Microsoft. A line with a name of your own as well is left to you. The file
-# is copied byte by byte (28591 = one character for every byte), so nothing else in it changes.
+# is read and written byte by byte (28591 = one character for every byte), so nothing else in it changes, whatever its characters are.
 function Get-HostsFix {
     $lines = @(Get-HostsLine | Where-Object { $_.Theirs.Count })
     foreach ($m in @($lines | Where-Object { $_.Theirs.Count -lt $_.Names.Count })) {
@@ -38,13 +38,18 @@ function Get-HostsFix {
     }
     $lines = @($lines | Where-Object { $_.Theirs.Count -eq $_.Names.Count })
     if (-not $lines.Count) { return }
+    if (([System.IO.File]::ReadAllBytes($HostsFile)[0..1] -join ' ') -in '255 254', '254 255') {
+        Write-Say 'The hosts file is saved as Unicode (UTF-16). Save it as plain text, then -Fix can mend its lines.'
+        return
+    }
     $copy = Join-Path $script:Place 'hosts.before'
     @{ Text = 'Take these lines out of the hosts file. They lead names of Microsoft to a fixed address:'
         More = @($lines | ForEach-Object { "$($_.No): $($_.Text)" })
         Back = "Copy-Item -LiteralPath '$copy' -Destination '$HostsFile' -Force"
         Run = "Copy-Item -LiteralPath '$HostsFile' -Destination '$copy'; `$e = [Text.Encoding]::GetEncoding(28591); `$n = 0; " +
-            "[IO.File]::WriteAllLines('$HostsFile', [string[]]@([IO.File]::ReadAllLines('$copy', `$e) | " +
-            "Where-Object { `$n++; `$n -notin $(@($lines | ForEach-Object { $_.No }) -join ', ') }), `$e)" }
+            "`$all = [regex]::Matches(`$e.GetString([IO.File]::ReadAllBytes('$copy')), '[^\r\n]*(\r\n|\r|\n|\z)'); " +
+            "`$rest = @(`$all | Where-Object { `$n++; `$n -notin $(@($lines | ForEach-Object { $_.No }) -join ', ') } | ForEach-Object { `$_.Value }); " +
+            "[IO.File]::WriteAllBytes('$HostsFile', `$e.GetBytes(-join `$rest))" }
 }
 # Is this node part of a cluster? It is one also when its cluster service is stopped: then the service still starts by itself, or
 # the database of the cluster lies on the disk.
@@ -125,18 +130,19 @@ function Watch-Server([string]$Server, $List, $Seen, [string]$File) {
     $got = Get-DnsTrail $Server @($List | ForEach-Object { $_.Name }) $DnsWait[0..1]
     $state = Get-ServerState $Server $got
     $now = if (-not $state) { 'OK' } elseif ($state -eq 'blind') { 'the server finds out nothing' } else { 'the server is silent' }
-    Add-Look $Seen $Server 'any name' $now 'any name' $File
+    Add-Look $Seen $Server 'any name' $now 'any name' $File ([bool]$script:Way -or $Server -like '*:*')
     if ($state) { return }
     for ($i = 0; $i -lt $List.Count; $i++) {
         $t = $got[$i]
         $now = if (-not $t.Good) { $t.Code } elseif (Get-AddressReason $t $List[$i]) { "address $($t.Ips[0])" } else { 'OK' }
-        Add-Look $Seen $Server $t.Name $now $t.At $File
+        Add-Look $Seen $Server $t.Name $now $t.At $File (Test-SoftItem $List[$i])
     }
 }
-# One look at one name. What has changed goes on the screen and into the file. Fell = how often a good name turned bad.
-function Add-Look($Seen, [string]$Server, [string]$Name, [string]$Now, [string]$At, [string]$File) {
+# One look at one name. What has changed goes on the screen and into the file. Fell = how often a good name turned bad. Soft = the
+# deployment does not need this name from this server: with a proxy, for example.
+function Add-Look($Seen, [string]$Server, [string]$Name, [string]$Now, [string]$At, [string]$File, [bool]$Soft) {
     $key = "$Server|$Name"
-    if (-not $Seen.Contains($key)) { $Seen[$key] = @{ Server = $Server; Name = $Name; Last = ''; Looks = 0; Bad = 0; Fell = 0 } }
+    if (-not $Seen.Contains($key)) { $Seen[$key] = @{ Server = $Server; Name = $Name; Last = ''; Looks = 0; Bad = 0; Fell = 0; Soft = $Soft } }
     $w = $Seen[$key]
     $before = $w.Last
     $w.Last = $Now
@@ -154,7 +160,7 @@ function Add-WatchLine([string]$File, [string]$Line) {
     try { Add-Content -LiteralPath $File -Value $script:Unwritten -Encoding UTF8; $script:Unwritten = @() } catch { $null = $_ }
 }
 # The end of the watch. A name that was bad at first and good from then on was repaired. A name that turned bad is a fault: once is
-# a note, more often stops a deployment. A name that was bad all the time stands in the result of part 2 already.
+# a note, more often stops a deployment, when it needs that name. A name that was bad all the time stands in the result of part 2 already.
 function Show-Watch($Seen, [int]$Rounds) {
     $some = @($Seen | Where-Object { $_.Bad -and $_.Bad -lt $_.Looks })
     if (-not $some.Count) { Add-Ok "The answers stayed the same in all $Rounds rounds."; return }
@@ -166,7 +172,8 @@ function Show-Watch($Seen, [int]$Rounds) {
         $one = $g.Group[0]
         $names = if ($g.Count -eq 1) { $one.Name } else { "$(Get-Many $g.Count 'name') ($(Get-Some @($g.Group | ForEach-Object { $_.Name })))" }
         $text = "While it was watched, $($one.Server) gave no right answer for $names in $($one.Bad) of $Rounds rounds."
-        if ($one.Bad -gt 1) { Add-Fail $text 'dns-flap' $one.Server } else { Add-Note $text 'dns-flap' $one.Server }
+        $hard = $one.Bad -gt 1 -and @($g.Group | Where-Object { -not $_.Soft }).Count
+        if ($hard) { Add-Fail $text 'dns-flap' $one.Server } else { Add-Note $text 'dns-flap' $one.Server }
     }
 }
 $WatchSeconds = 30

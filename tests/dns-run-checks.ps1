@@ -22,6 +22,8 @@ $none.Ips = @('146.112.61.106'); $none.Step = 'tls'; $said = & $ask5 'graph.micr
 Check 'Q-80' 'the address of a filter is a fault of DNS, whoever answers there' ($said -match '^FAIL dns-sink .*146\.112\.61\.106') $said
 Clear-Run; $said = & $ask5 'graph.microsoft.com'; $said += ', ' + (& $ask5 'graph.microsoft.com' 'TryAgain')
 Check 'Q-81' 'without part 2, only the fact is known' ($said -match '^FAIL dns-name DNS does not know this name, FAIL dns-dead') $said
+Clear-Run; $script:NameBlind = , $hides.Ip; $said = @((& $ask5 'graph.microsoft.com'), (& $ask5 'graph.microsoft.com' 'TryAgain')) -join ', '; Clear-Run
+Check 'Q-146' 'a DNS server that is there, but finds out nothing: part 5 names it, and speaks of no closed port 53' ($said -eq (@("FAIL dns-fail no address. DNS server $($hides.Ip) finds out no name of Azure") * 2 -join ', ')) $said
 
 # ==== from run to run
 Remove-Item -LiteralPath (Join-Path $Folder 'DNS-History.csv'); $null = Invoke-Dns @($hides.Ip); $first = $Screen
@@ -67,4 +69,7 @@ foreach ($n in $more) { $null = $world.Remove($n) }
 $wrong = { param([string[]]$Dns = @(), [string[]]$Extra = @(), [string]$Dom = '', [string]$Clu = '') $DnsServer = $Dns; $ExtraName = $Extra; $Domain = $Dom; $ClusterName = $Clu; Get-WrongName }
 $Chosen = , '2'; $said = @((& $wrong @('dc1')), (& $wrong @() @('10.0.0.1')), (& $wrong @() @('server1')), (& $wrong @() @() 'contoso..com'), (& $wrong @() @() '' 'a name'), (& $wrong @('10.0.0.1', 'fd00::1') @('a.contoso.com') 'contoso.com' 'clu-1'))
 Check 'Q-98' 'a wrong address or name is refused before anything is asked' (($said[0..4] -match '^-(DnsServer|ExtraName|Domain|ClusterName) takes').Count -eq 5 -and -not $said[5]) ($said -join ' | ')
+$said = @('010.0.0.1', '001.001.001.001', '1.1', '10.0.53' | ForEach-Object { & $wrong @($_) }) -match 'takes addresses such as'
+$plain = @('::ffff:8.8.8.8', '2001:4860:4860:0:0:0:0:8888', '10.0.0.1' | ForEach-Object { Get-PlainIp $_ })
+Check 'Q-147' 'an address that Windows reads in its own way is refused, and a public server is known in every form' ($said.Count -eq 4 -and ($plain -join ' ') -eq '8.8.8.8 2001:4860:4860::8888 10.0.0.1' -and @($plain -match $OpenDns).Count -eq 2) "$($said.Count) $($plain -join ' ')"
 $Chosen = , '5'; $said = & $wrong @('10.0.0.1'); Check 'Q-99' '-DnsServer without part 2 is refused' ($said -match 'belong to part 2') $said

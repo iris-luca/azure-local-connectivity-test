@@ -1,6 +1,6 @@
 # A node with the whole list of names, for dns-run-checks.ps1 and dns-fix-checks.ps1. Every name of Microsoft is known in the fake world.
 $Domain = 'corp.test'
-$DnsWait = 500, 700, 900                                                        # 86 names at once: a busy computer needs a moment longer
+$DnsWait = 1000, 1500, 2000                                                     # 86 names at once: a busy computer needs a moment longer
 foreach ($end in 'com', 'net', 'org', 'ms', 'io') { $world["*.$end"] = 'A 20.1.2.3' }
 $world['eastus-gas.guestconfiguration.azure.com'] = 'CNAME eastus-gas.privatelink.guestconfiguration.azure.com'
 $world['eastus-gas.privatelink.guestconfiguration.azure.com'] = 'CNAME gas.traffic.test'

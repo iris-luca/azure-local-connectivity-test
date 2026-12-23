@@ -109,6 +109,11 @@ Check 'Q-110' 'a server that is there, but finds out nothing in time: its forwar
 $s = New-Dns ($corp + @{ 'gas.test' = 'SERVFAIL'; 'k8s.test' = 'SILENT'; 'plain.test' = 'SERVFAIL' }); $null = Get-Dns $s; $Domain = 'corp.test'; Test-NameDomain @($s.Ip) $false *> $null; $Domain = ''
 $said = @($Findings | ForEach-Object { "$($_.State) $($_.Cause)".Trim() }) -join ', '
 Check 'Q-140' 'as a real server with dead forwarders: SERVFAIL for some, silence for others. One fault, TCP is not blamed, and your domain is tested all the same' ($said -eq 'FAIL dns-fail, OK' -and $NameBlind[0] -eq $s.Ip -and -not $NameRows.Count) "$said $(& $tell $null)"
+$t = New-DnsTrail '127.0.1.1' 'a1.test'; $clock2 = [System.Diagnostics.Stopwatch]::StartNew()
+Step-DnsTrail $t @{ State = 'answer'; Ms = 1; Way = 'UDP'; Reply = @{ Code = 'NOERROR'; Own = $false; Looks = $true; Rows = @(1..1000 | ForEach-Object { @{ Part = 1; Type = 5; Name = "a$_.test"; Value = "a$($_ + 1).test"; Ttl = 1 } }) } }
+Check 'Q-153' 'a thousand aliases in one answer hold nobody up' ($t.Done -and $t.Code -eq 'too many aliases' -and $t.Way.Count -le 21 -and $clock2.Elapsed.TotalSeconds -lt 5) "$($t.Code) $($t.Way.Count) $($clock2.Elapsed.TotalSeconds)"
+$said = try { $null = Read-DnsRow ([byte[]](1, 97, 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 0, 1, 2, 3, 4)) 0; 'read' } catch { "$_" }
+Check 'Q-154' 'an address without its four bytes is no address' ($said -match 'an address of a wrong length') $said
 $r = Get-Dns (New-Dns @{ '*.test' = 'SIGNED A 20.1.1.2' }); Check 'Q-141' 'a server that rejects every signature is not taken for one without forwarders' ($r.Cause -eq 'dns-fail' -and $r.Why -match 'DNSSEC' -and $Findings.Count -eq 1 -and $Findings[0].Text -match '3 names') (& $tell $r)
 $r = Get-Dns (New-Dns @{ 'k8s.edge.test' = "TURN SERVFAIL$(' | SILENT' * 40)" })
 Check 'Q-111' 'of three tries, the one with an answer gives the reason, not the last one that was silent' ($r.State -eq 'FAIL' -and $r.Why -match 'SERVFAIL') (& $tell $r)

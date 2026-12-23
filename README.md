@@ -82,7 +82,7 @@ powershell -ExecutionPolicy Bypass -File Test-AzLocalConnectivity.ps1 -Part 2 -D
 | Add to `-Part 2` | What it does |
 |---|---|
 | `-DnsServer 10.0.0.53,10.0.0.54` | Tests these DNS servers in place of those that are set |
-| `-Fix` | Repairs the DNS settings of this node: dead servers, servers on the wrong network port, old answers in the memory, old lines in the hosts file. It shows every command and asks before each one. It sets only DNS servers that passed every test, and it changes no DNS server itself. `DNS-Undo.ps1` in the folder of the run takes it back |
+| `-Fix` | Repairs the DNS settings of this node: dead servers, servers on the wrong network port, old answers in the memory, old lines in the hosts file. It shows every command and asks before each one. It sets only DNS servers without a fault, and it changes no DNS server itself. `DNS-Undo.ps1` in the folder of the run takes it back |
 | `-WatchMinutes 60` | Looks up all names twice a minute and shows only what changes. For faults that come and go, and to see when a repair arrives |
 | `-ClusterName contoso-clu1` | Looks for an old DNS entry with the name of the new cluster |
 | `-ExtraName updates.contoso.com` | Looks up names of your own as well |

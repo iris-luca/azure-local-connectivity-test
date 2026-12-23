@@ -694,6 +694,8 @@ function Get-NameVerdict($Address, $Probe, $hit) {
     $bad = @($rows | Where-Object { $_.State -ne 'OK' } | Sort-Object State)[0]
     if ($bad.Cause -eq 'dns-gone') { return (& $hit 'NOTE' 'dns-gone' $bad.Why) }
     if ($bad) { return (& $hit 'FAIL' $bad.Cause "no address. DNS server $($bad.Server): $($bad.Why)") }
+    # Such a server is there, so nobody is to look for a closed port 53.
+    if (-not $rows.Count -and $NameBlind.Count) { return (& $hit 'FAIL' 'dns-fail' "no address. DNS server $($NameBlind[0]) finds out no name of Azure") }
     if ($Probe.Code -in 'TimedOut', 'TryAgain') { return (& $hit 'FAIL' 'dns-dead' 'DNS gave no answer') }
     if ($rows.Count) { return (& $hit 'FAIL' 'dns-client' 'the DNS servers know this name, but Windows on this node does not find it') }
     return (& $hit 'FAIL' 'dns-name' 'DNS does not know this name')
@@ -920,7 +922,7 @@ function Read-DnsRow([byte[]]$Data, [int]$At) {
     $At += 10
     if ($At + $size -gt $Data.Length) { throw 'the answer is cut' }
     $value = switch ($type) {
-        1 { $Data[$At..($At + 3)] -join '.' }
+        1 { if ($size -ne 4) { throw 'the answer holds an address of a wrong length' }; $Data[$At..($At + 3)] -join '.' }
         5 { (Read-DnsName $Data $At).Name }                          # the goal of an alias
         6 { (Read-DnsName $Data $At -Loose).Name }                   # the first server of a zone
         33 { (Read-DnsName $Data ($At + 6)).Name }
@@ -1143,6 +1145,7 @@ function Step-DnsTrail($Trail, $Got) {
         $alias = @($Got.Reply.Rows | Where-Object { $_.Part -eq 1 -and $_.Type -eq 5 -and $_.Name -eq $Trail.At })[0]
         if (-not $alias) { break }
         if ($alias.Value -in $Trail.Way) { $Trail.Code = 'ring'; $Trail.Done = $true; return }
+        if ($Trail.Way.Count -ge 20) { $Trail.Code = 'too many aliases'; $Trail.Done = $true; return }
         $Trail.At = $alias.Value
         $Trail.Way += $alias.Value
     }
@@ -1256,6 +1259,14 @@ function Invoke-Part2 {
     Save-NameHistory $servers
     if ($WatchMinutes) { Watch-Name $servers $list (60 * $WatchMinutes) }
 }
+# A dead server can be only a note: an IPv6 one, or any with a proxy. But when all of them are dead, nothing was tested, and that is never good.
+# With a proxy, a server that finds out no name of Azure is good enough: the proxy looks these names up.
+function Add-NothingTested([string[]]$Servers) {
+    if (@($Findings | Where-Object { $_.State -eq 'FAIL' -and $_.Item -in $Servers }).Count) { return }
+    if ($NameBlind.Count -and $script:Way) { return }
+    if ($NameBlind.Count) { Add-Fail "No DNS server finds out a name of Azure: $($NameBlind -join ', ')." 'dns-fail' $NameBlind[0]; return }
+    Add-Fail 'No DNS server answered, so not one name was tested. A node needs DNS also with a proxy: for its domain and for the cluster.' 'dns-dead'
+}
 function Test-AllNames($Places, [string[]]$Servers, $List, [bool]$Same) {
     $script:NameRows = @()
     $script:NameDead = @()
@@ -1263,10 +1274,7 @@ function Test-AllNames($Places, [string[]]$Servers, $List, [bool]$Same) {
     if ($Same) { Test-NameSettings $Places }
     Test-NameCaught
     foreach ($s in $Servers) { Test-NameServer $s $List }
-    # A dead server can be only a note: an IPv6 one, or any with a proxy. But when all of them are dead, nothing was tested, and that is never good.
-    if (-not ($NameRows.Count + $NameBlind.Count) -and -not @($Findings | Where-Object { $_.State -eq 'FAIL' -and $_.Item -in $Servers }).Count) {
-        Add-Fail 'No DNS server answered, so not one name was tested. A node needs DNS also with a proxy: for its domain and for the cluster.' 'dns-dead'
-    }
+    if (-not $NameRows.Count) { Add-NothingTested $Servers }
     if (Test-DnsRole) { Show-DnsRole $List }
     if ($Same) { Test-WindowsLookup $List ([bool]@($Servers | Where-Object { $_ -match $OpenDns }).Count) }
     Test-NameDomain $Servers $Same
@@ -1290,6 +1298,9 @@ function Test-NameSettings($Places) {
         elseif ($s -match $OpenDns) {
             Add-Note "The DNS server $s is a public one. It cannot know your domain, and Microsoft does not support it here." 'dns-set' $s
         }
+    }
+    if (-not @($Places | Where-Object { $_.Family -eq 'IPv4' }).Count) {
+        Add-Note 'Only IPv6 DNS servers are set on this node. The deployment of Azure Local takes IPv4 addresses of DNS servers only.' 'dns-set'
     }
     $names = @($Places | Group-Object Port | ForEach-Object { $_.Name })
     $odd = @($Places | Where-Object { -not $_.Gate })
@@ -1921,7 +1932,7 @@ function Get-NameFix($Places) {
         Back = $(if ($old.Count -and -not (Test-DhcpDns $index)) { & $set $index $old } else { & $none $index }) }
 }
 # The lines of the hosts file that hold nothing but names of Microsoft. A line with a name of your own as well is left to you. The file
-# is copied byte by byte (28591 = one character for every byte), so nothing else in it changes.
+# is read and written byte by byte (28591 = one character for every byte), so nothing else in it changes, whatever its characters are.
 function Get-HostsFix {
     $lines = @(Get-HostsLine | Where-Object { $_.Theirs.Count })
     foreach ($m in @($lines | Where-Object { $_.Theirs.Count -lt $_.Names.Count })) {
@@ -1929,13 +1940,18 @@ function Get-HostsFix {
     }
     $lines = @($lines | Where-Object { $_.Theirs.Count -eq $_.Names.Count })
     if (-not $lines.Count) { return }
+    if (([System.IO.File]::ReadAllBytes($HostsFile)[0..1] -join ' ') -in '255 254', '254 255') {
+        Write-Say 'The hosts file is saved as Unicode (UTF-16). Save it as plain text, then -Fix can mend its lines.'
+        return
+    }
     $copy = Join-Path $script:Place 'hosts.before'
     @{ Text = 'Take these lines out of the hosts file. They lead names of Microsoft to a fixed address:'
         More = @($lines | ForEach-Object { "$($_.No): $($_.Text)" })
         Back = "Copy-Item -LiteralPath '$copy' -Destination '$HostsFile' -Force"
         Run = "Copy-Item -LiteralPath '$HostsFile' -Destination '$copy'; `$e = [Text.Encoding]::GetEncoding(28591); `$n = 0; " +
-            "[IO.File]::WriteAllLines('$HostsFile', [string[]]@([IO.File]::ReadAllLines('$copy', `$e) | " +
-            "Where-Object { `$n++; `$n -notin $(@($lines | ForEach-Object { $_.No }) -join ', ') }), `$e)" }
+            "`$all = [regex]::Matches(`$e.GetString([IO.File]::ReadAllBytes('$copy')), '[^\r\n]*(\r\n|\r|\n|\z)'); " +
+            "`$rest = @(`$all | Where-Object { `$n++; `$n -notin $(@($lines | ForEach-Object { $_.No }) -join ', ') } | ForEach-Object { `$_.Value }); " +
+            "[IO.File]::WriteAllBytes('$HostsFile', `$e.GetBytes(-join `$rest))" }
 }
 # Is this node part of a cluster? It is one also when its cluster service is stopped: then the service still starts by itself, or
 # the database of the cluster lies on the disk.
@@ -2016,18 +2032,19 @@ function Watch-Server([string]$Server, $List, $Seen, [string]$File) {
     $got = Get-DnsTrail $Server @($List | ForEach-Object { $_.Name }) $DnsWait[0..1]
     $state = Get-ServerState $Server $got
     $now = if (-not $state) { 'OK' } elseif ($state -eq 'blind') { 'the server finds out nothing' } else { 'the server is silent' }
-    Add-Look $Seen $Server 'any name' $now 'any name' $File
+    Add-Look $Seen $Server 'any name' $now 'any name' $File ([bool]$script:Way -or $Server -like '*:*')
     if ($state) { return }
     for ($i = 0; $i -lt $List.Count; $i++) {
         $t = $got[$i]
         $now = if (-not $t.Good) { $t.Code } elseif (Get-AddressReason $t $List[$i]) { "address $($t.Ips[0])" } else { 'OK' }
-        Add-Look $Seen $Server $t.Name $now $t.At $File
+        Add-Look $Seen $Server $t.Name $now $t.At $File (Test-SoftItem $List[$i])
     }
 }
-# One look at one name. What has changed goes on the screen and into the file. Fell = how often a good name turned bad.
-function Add-Look($Seen, [string]$Server, [string]$Name, [string]$Now, [string]$At, [string]$File) {
+# One look at one name. What has changed goes on the screen and into the file. Fell = how often a good name turned bad. Soft = the
+# deployment does not need this name from this server: with a proxy, for example.
+function Add-Look($Seen, [string]$Server, [string]$Name, [string]$Now, [string]$At, [string]$File, [bool]$Soft) {
     $key = "$Server|$Name"
-    if (-not $Seen.Contains($key)) { $Seen[$key] = @{ Server = $Server; Name = $Name; Last = ''; Looks = 0; Bad = 0; Fell = 0 } }
+    if (-not $Seen.Contains($key)) { $Seen[$key] = @{ Server = $Server; Name = $Name; Last = ''; Looks = 0; Bad = 0; Fell = 0; Soft = $Soft } }
     $w = $Seen[$key]
     $before = $w.Last
     $w.Last = $Now
@@ -2045,7 +2062,7 @@ function Add-WatchLine([string]$File, [string]$Line) {
     try { Add-Content -LiteralPath $File -Value $script:Unwritten -Encoding UTF8; $script:Unwritten = @() } catch { $null = $_ }
 }
 # The end of the watch. A name that was bad at first and good from then on was repaired. A name that turned bad is a fault: once is
-# a note, more often stops a deployment. A name that was bad all the time stands in the result of part 2 already.
+# a note, more often stops a deployment, when it needs that name. A name that was bad all the time stands in the result of part 2 already.
 function Show-Watch($Seen, [int]$Rounds) {
     $some = @($Seen | Where-Object { $_.Bad -and $_.Bad -lt $_.Looks })
     if (-not $some.Count) { Add-Ok "The answers stayed the same in all $Rounds rounds."; return }
@@ -2057,7 +2074,8 @@ function Show-Watch($Seen, [int]$Rounds) {
         $one = $g.Group[0]
         $names = if ($g.Count -eq 1) { $one.Name } else { "$(Get-Many $g.Count 'name') ($(Get-Some @($g.Group | ForEach-Object { $_.Name })))" }
         $text = "While it was watched, $($one.Server) gave no right answer for $names in $($one.Bad) of $Rounds rounds."
-        if ($one.Bad -gt 1) { Add-Fail $text 'dns-flap' $one.Server } else { Add-Note $text 'dns-flap' $one.Server }
+        $hard = $one.Bad -gt 1 -and @($g.Group | Where-Object { -not $_.Soft }).Count
+        if ($hard) { Add-Fail $text 'dns-flap' $one.Server } else { Add-Note $text 'dns-flap' $one.Server }
     }
 }
 $WatchSeconds = 30
@@ -2907,6 +2925,9 @@ function Start-Test {
     }
     $wrong = Get-WrongName
     if ($wrong) { Write-Marked 'STOP  ' $wrong Red; return 2 }
+    $script:DnsServer = @($DnsServer | ForEach-Object { Get-PlainIp $_ } | Select-Object -Unique)
+    # A folder without its drive: some commands would look for it in another place than PowerShell does.
+    try { $script:Folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder) } catch { $null = $_ }
     if ($ArcGateway -and $ArcGateway -notmatch '^https://') { $script:ArcGateway = "https://$ArcGateway" }
     $place = Join-Path $Folder "$env:COMPUTERNAME-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))"
     # Two runs can start in the same second, such as one for every DNS server. Each gets a folder of its own.
@@ -2944,7 +2965,13 @@ function Get-WrongName {
     $ip = $null
     if ($Unknown) { return "This script has no parameter $Unknown. All of them: Get-Help .\Test-AzLocalConnectivity.ps1 -Detailed" }
     $name = '^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$'
-    foreach ($s in $DnsServer) { if (-not [System.Net.IPAddress]::TryParse($s, [ref]$ip)) { return "-DnsServer takes addresses such as 10.0.0.1, not: $s" } }
+    # Windows reads 010.0.0.1 as 8.0.0.1, and 10.1 as 10.0.0.1. Nobody means that.
+    $four = '^(\d|[1-9]\d{1,2})(\.(\d|[1-9]\d{1,2})){3}$'
+    foreach ($s in $DnsServer) {
+        if (-not [System.Net.IPAddress]::TryParse($s, [ref]$ip) -or ($s -notmatch ':' -and $s -notmatch $four)) {
+            return "-DnsServer takes addresses such as 10.0.0.1, not: $s"
+        }
+    }
     foreach ($n in $ExtraName) {
         if ($n -notmatch $name -or $n -notmatch '\.' -or [System.Net.IPAddress]::TryParse($n, [ref]$ip)) {
             return "-ExtraName takes whole names such as updates.contoso.com, not: $n"
@@ -2958,6 +2985,12 @@ function Get-WrongName {
         return '-DnsServer, -ExtraName, -ClusterName, -WatchMinutes and -Fix belong to part 2. Add it, such as -Part 2.'
     }
     return ''
+}
+# An address in its usual form. A public DNS server is known as one, however its address was typed.
+function Get-PlainIp([string]$Text) {
+    $ip = [System.Net.IPAddress]::Parse($Text)
+    if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+    return "$ip"
 }
 function Set-FromAddress {
     $way = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 @Quiet | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })[0]

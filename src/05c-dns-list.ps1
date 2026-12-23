@@ -79,6 +79,14 @@ function Invoke-Part2 {
     Save-NameHistory $servers
     if ($WatchMinutes) { Watch-Name $servers $list (60 * $WatchMinutes) }
 }
+# A dead server can be only a note: an IPv6 one, or any with a proxy. But when all of them are dead, nothing was tested, and that is never good.
+# With a proxy, a server that finds out no name of Azure is good enough: the proxy looks these names up.
+function Add-NothingTested([string[]]$Servers) {
+    if (@($Findings | Where-Object { $_.State -eq 'FAIL' -and $_.Item -in $Servers }).Count) { return }
+    if ($NameBlind.Count -and $script:Way) { return }
+    if ($NameBlind.Count) { Add-Fail "No DNS server finds out a name of Azure: $($NameBlind -join ', ')." 'dns-fail' $NameBlind[0]; return }
+    Add-Fail 'No DNS server answered, so not one name was tested. A node needs DNS also with a proxy: for its domain and for the cluster.' 'dns-dead'
+}
 function Test-AllNames($Places, [string[]]$Servers, $List, [bool]$Same) {
     $script:NameRows = @()
     $script:NameDead = @()
@@ -86,10 +94,7 @@ function Test-AllNames($Places, [string[]]$Servers, $List, [bool]$Same) {
     if ($Same) { Test-NameSettings $Places }
     Test-NameCaught
     foreach ($s in $Servers) { Test-NameServer $s $List }
-    # A dead server can be only a note: an IPv6 one, or any with a proxy. But when all of them are dead, nothing was tested, and that is never good.
-    if (-not ($NameRows.Count + $NameBlind.Count) -and -not @($Findings | Where-Object { $_.State -eq 'FAIL' -and $_.Item -in $Servers }).Count) {
-        Add-Fail 'No DNS server answered, so not one name was tested. A node needs DNS also with a proxy: for its domain and for the cluster.' 'dns-dead'
-    }
+    if (-not $NameRows.Count) { Add-NothingTested $Servers }
     if (Test-DnsRole) { Show-DnsRole $List }
     if ($Same) { Test-WindowsLookup $List ([bool]@($Servers | Where-Object { $_ -match $OpenDns }).Count) }
     Test-NameDomain $Servers $Same
@@ -113,6 +118,9 @@ function Test-NameSettings($Places) {
         elseif ($s -match $OpenDns) {
             Add-Note "The DNS server $s is a public one. It cannot know your domain, and Microsoft does not support it here." 'dns-set' $s
         }
+    }
+    if (-not @($Places | Where-Object { $_.Family -eq 'IPv4' }).Count) {
+        Add-Note 'Only IPv6 DNS servers are set on this node. The deployment of Azure Local takes IPv4 addresses of DNS servers only.' 'dns-set'
     }
     $names = @($Places | Group-Object Port | ForEach-Object { $_.Name })
     $odd = @($Places | Where-Object { -not $_.Gate })

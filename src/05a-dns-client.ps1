@@ -64,7 +64,7 @@ function Read-DnsRow([byte[]]$Data, [int]$At) {
     $At += 10
     if ($At + $size -gt $Data.Length) { throw 'the answer is cut' }
     $value = switch ($type) {
-        1 { $Data[$At..($At + 3)] -join '.' }
+        1 { if ($size -ne 4) { throw 'the answer holds an address of a wrong length' }; $Data[$At..($At + 3)] -join '.' }
         5 { (Read-DnsName $Data $At).Name }                          # the goal of an alias
         6 { (Read-DnsName $Data $At -Loose).Name }                   # the first server of a zone
         33 { (Read-DnsName $Data ($At + 6)).Name }

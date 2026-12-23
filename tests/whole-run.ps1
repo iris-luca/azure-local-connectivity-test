@@ -61,6 +61,8 @@ Check 'W-16' 'a parameter that does not exist: one clear line and the end number
 $said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 2 -DnsServer '10.0.0.1,' '10.0.0.2' -Folder $out 2>&1 | Out-String; $first = $LASTEXITCODE
 $more = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 2 -DnsServer '10.0.0.1' '10.0.0.2' -Folder $out 2>&1 | Out-String
 Check 'W-18' 'a list with a space in it: one clear line and the end number 2' ($first -eq 2 -and $LASTEXITCODE -eq 2 -and $said -match 'STOP +A list has a comma between its parts, and no space' -and ($more -replace '\s+', ' ') -match 'not: 10\.0\.0\.2\..*has a comma between its parts, and no space') "$first $said $LASTEXITCODE $more"
+Push-Location $temp; $wasOut = $Folder; $Folder = 'near'; $Chosen = , 1; $null = Start-Test 6>$null; Pop-Location; $said = "$script:Place"; $Folder = $wasOut
+Check 'W-19' 'a folder without its drive lies where PowerShell stands' ($said -like "$((Get-Item -LiteralPath $temp).FullName)\near\*" -and (Test-Path -LiteralPath (Join-Path $said 'Connectivity-Report.html'))) $said
 foreach ($i in 0..3) { $null = New-Item -ItemType Directory -Path (Join-Path $out "$env:COMPUTERNAME-$([DateTime]::Now.AddSeconds($i).ToString('yyyyMMdd-HHmmss'))") -Force }
 $Chosen = , 1; $null = Start-Test 6>$null
 Check 'W-17' 'two runs in the same second write into two folders' (Test-Path -Path (Join-Path $out "*-$PID\Connectivity-Report.html")) "$(@(Get-ChildItem $out).Name)"

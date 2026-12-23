@@ -201,6 +201,8 @@ function Get-NameVerdict($Address, $Probe, $hit) {
     $bad = @($rows | Where-Object { $_.State -ne 'OK' } | Sort-Object State)[0]
     if ($bad.Cause -eq 'dns-gone') { return (& $hit 'NOTE' 'dns-gone' $bad.Why) }
     if ($bad) { return (& $hit 'FAIL' $bad.Cause "no address. DNS server $($bad.Server): $($bad.Why)") }
+    # Such a server is there, so nobody is to look for a closed port 53.
+    if (-not $rows.Count -and $NameBlind.Count) { return (& $hit 'FAIL' 'dns-fail' "no address. DNS server $($NameBlind[0]) finds out no name of Azure") }
     if ($Probe.Code -in 'TimedOut', 'TryAgain') { return (& $hit 'FAIL' 'dns-dead' 'DNS gave no answer') }
     if ($rows.Count) { return (& $hit 'FAIL' 'dns-client' 'the DNS servers know this name, but Windows on this node does not find it') }
     return (& $hit 'FAIL' 'dns-name' 'DNS does not know this name')

@@ -71,6 +71,7 @@ function Step-DnsTrail($Trail, $Got) {
         $alias = @($Got.Reply.Rows | Where-Object { $_.Part -eq 1 -and $_.Type -eq 5 -and $_.Name -eq $Trail.At })[0]
         if (-not $alias) { break }
         if ($alias.Value -in $Trail.Way) { $Trail.Code = 'ring'; $Trail.Done = $true; return }
+        if ($Trail.Way.Count -ge 20) { $Trail.Code = 'too many aliases'; $Trail.Done = $true; return }
         $Trail.At = $alias.Value
         $Trail.Way += $alias.Value
     }

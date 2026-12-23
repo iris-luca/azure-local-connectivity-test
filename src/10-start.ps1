@@ -40,6 +40,9 @@ function Start-Test {
     }
     $wrong = Get-WrongName
     if ($wrong) { Write-Marked 'STOP  ' $wrong Red; return 2 }
+    $script:DnsServer = @($DnsServer | ForEach-Object { Get-PlainIp $_ } | Select-Object -Unique)
+    # A folder without its drive: some commands would look for it in another place than PowerShell does.
+    try { $script:Folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder) } catch { $null = $_ }
     if ($ArcGateway -and $ArcGateway -notmatch '^https://') { $script:ArcGateway = "https://$ArcGateway" }
     $place = Join-Path $Folder "$env:COMPUTERNAME-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))"
     # Two runs can start in the same second, such as one for every DNS server. Each gets a folder of its own.
@@ -77,7 +80,13 @@ function Get-WrongName {
     $ip = $null
     if ($Unknown) { return "This script has no parameter $Unknown. All of them: Get-Help .\Test-AzLocalConnectivity.ps1 -Detailed" }
     $name = '^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$'
-    foreach ($s in $DnsServer) { if (-not [System.Net.IPAddress]::TryParse($s, [ref]$ip)) { return "-DnsServer takes addresses such as 10.0.0.1, not: $s" } }
+    # Windows reads 010.0.0.1 as 8.0.0.1, and 10.1 as 10.0.0.1. Nobody means that.
+    $four = '^(\d|[1-9]\d{1,2})(\.(\d|[1-9]\d{1,2})){3}$'
+    foreach ($s in $DnsServer) {
+        if (-not [System.Net.IPAddress]::TryParse($s, [ref]$ip) -or ($s -notmatch ':' -and $s -notmatch $four)) {
+            return "-DnsServer takes addresses such as 10.0.0.1, not: $s"
+        }
+    }
     foreach ($n in $ExtraName) {
         if ($n -notmatch $name -or $n -notmatch '\.' -or [System.Net.IPAddress]::TryParse($n, [ref]$ip)) {
             return "-ExtraName takes whole names such as updates.contoso.com, not: $n"
@@ -91,6 +100,12 @@ function Get-WrongName {
         return '-DnsServer, -ExtraName, -ClusterName, -WatchMinutes and -Fix belong to part 2. Add it, such as -Part 2.'
     }
     return ''
+}
+# An address in its usual form. A public DNS server is known as one, however its address was typed.
+function Get-PlainIp([string]$Text) {
+    $ip = [System.Net.IPAddress]::Parse($Text)
+    if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+    return "$ip"
 }
 function Set-FromAddress {
     $way = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 @Quiet | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })[0]
