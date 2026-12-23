@@ -1,34 +1,51 @@
 #region PART 2: THE TESTS =============================================================================================
 # One DNS server: all names, three times. When it changes its answer from one time to the next, that is a fault too.
 function Test-NameServer([string]$Server, $List) {
+    $all = $List.Count
+    $List = @(Get-AskList $Server $List)
+    if ($List.Count -lt $all) { Write-Say "$Server is a public DNS server, so it is not asked for names of your own." }
     $names = @($List | ForEach-Object { $_.Name })
     $rounds = New-Object System.Collections.ArrayList
     foreach ($i in 1..3) {
         $got = Get-DnsTrail $Server $names $(if ($i -eq 1) { $DnsWait } else { $DnsWait[0..1] })
         $null = $rounds.Add($got)
-        if (@($got | Where-Object { $_.Code -in 'silent', 'closed' }).Count -gt 20) { break }        # to ask again would only take time
+        if (-not (Test-AnyUse $got) -or @($got | Where-Object { $_.Code -in $DnsMute }).Count -gt 20) { break }      # to ask again would only take time
     }
-    $tcp = Send-DnsTcp $Server @{ Name = 'microsoft.com'; Type = 'A' }
-    if (-not @($rounds[0] | Where-Object { $_.Good -or $_.Code -notin 'silent', 'closed' }).Count) {
-        $text = "The DNS server $Server gives no answer."
-        if ($rounds[0][0].Code -eq 'closed') { $text = "The computer $Server is there, but it is no DNS server: nothing listens on UDP port 53." }
-        if ($tcp.State -eq 'answer') { $text = "The DNS server $Server answers over TCP, but not over UDP: something blocks UDP port 53." }
-        if ($script:Way) { Add-Note $text 'dns-dead' $Server } else { Add-Fail $text 'dns-dead' $Server }
-        $script:NameDead += $Server
-        return
-    }
-    $rows = @(for ($n = 0; $n -lt $names.Count; $n++) {
-            $tries = @(foreach ($r in $rounds) { $r[$n] })
-            $bad = @($tries | Where-Object { -not $_.Good })
-            [pscustomobject]@{ Server = $Server; Name = $names[$n]; Item = $List[$n]; State = 'OK'; Cause = ''; Why = ''; Bad = $bad.Count; Tries = $tries.Count
-                Trail = $(if ($bad.Count) { $bad[-1] } else { $tries[0] }); Ms = [int]($tries | ForEach-Object { $_.Ms } | Measure-Object -Maximum).Maximum }
-        })
-    $odd = @($rows | Where-Object { $_.Bad -or @($_.Trail.Ips | Where-Object { Test-OddIp $_ }).Count -or "$($_.Trail.Way)" -match 'sinkhole' })
+    $tcp = Send-DnsTcp $Server $KnownAsk
+    $state = Get-ServerState $Server @($rounds | ForEach-Object { $_ })
+    if ($state) { Add-DeadServer $Server $state $tcp; return }
+    $rows = @(for ($n = 0; $n -lt $names.Count; $n++) { New-NameRow $Server $List[$n] @(foreach ($r in $rounds) { $r[$n] }) })
+    $odd = @($rows | Where-Object { $_.Bad })
     Find-Outside @($odd | Where-Object { $_.Item.Need -ne 'asked' } | ForEach-Object { $_.Name })
     foreach ($r in $odd) { Set-NameResult $r }
     $script:NameRows += $rows
     Show-NameResult $Server $rows $tcp
     Test-PrivateZone $Server $rows
+}
+
+# One name on one server, out of all tries. A wrong address counts as bad, also when it comes only once. Of the tries without an
+# address, the one with an answer says more than silence: a slow server gives its reason only when it has the time.
+function New-NameRow([string]$Server, $Item, $Tries) {
+    $no = @($Tries | Where-Object { -not $_.Good })
+    $wrong = @($Tries | Where-Object { $_.Good -and (Get-AddressReason $_ $Item) })
+    $best = @(@($no | Where-Object { $_.Code -notin $DnsMute }) + $no + $wrong + $Tries)[0]
+    $slow = [int]($Tries | ForEach-Object { $_.Ms } | Measure-Object -Maximum).Maximum
+    return [pscustomobject]@{ Server = $Server; Name = $Item.Name; Item = $Item; State = 'OK'; Cause = ''; Why = ''; Trail = $best
+        Bad = $no.Count + $wrong.Count; Tries = $Tries.Count; Ms = $slow }
+}
+
+# A server without any answer of use is one fault of its own, not a fault of every name.
+function Add-DeadServer([string]$Server, [string]$State, $Tcp) {
+    $script:NameDead += $Server
+    $text = "The DNS server $Server gives no answer."
+    $cause = 'dns-dead'
+    if ($State -eq 'blind') { $script:NameBlind += $Server; $text = Get-BlindText "The DNS server $Server"; $cause = 'dns-fail' }
+    elseif ($Tcp.State -eq 'answer') { $text = "The DNS server $Server answers over TCP, but not over UDP: something blocks UDP port 53." }
+    elseif ($State -eq 'closed') { $text = "The computer $Server is there, but it is no DNS server: nothing listens on UDP port 53." }
+    elseif ($State -eq 'noway') { $text = "This computer has no way to the DNS server ${Server}: no gateway or route leads there." }
+    $v6 = $Server -like '*:*'
+    if ($v6) { $text += ' The check of Microsoft asks only the IPv4 servers. But Windows asks this one too, and waits for it.' }
+    Add-Finding $(if ($v6 -or $script:Way) { 'NOTE' } else { 'FAIL' }) $text $cause $Server
 }
 
 # These zones lie on the way of names of the list, and companies make private zones with the same names. In public DNS the holder is
@@ -71,8 +88,7 @@ function Show-NameResult([string]$Server, $Rows, $Tcp) {
 function Get-NameText($Rows) {
     $t = $Rows[0].Trail
     if ($Rows.Count -eq 1) { return "$($Rows[0].Name)$(if (-not $t.Good -and $t.At -ne $Rows[0].Name) { " breaks at $($t.At)" })" }
-    $some = @($Rows | Select-Object -First 4 | ForEach-Object { $_.Name }) -join ', '
-    return "$(Get-Many $Rows.Count 'name') ($some$(if ($Rows.Count -gt 4) { ' and more' }))"
+    return "$(Get-Many $Rows.Count 'name') ($(Get-Some @($Rows | ForEach-Object { $_.Name })))"
 }
 
 # Asks an address where nobody can be: 192.0.2.53 is reserved for examples in books. When an answer comes all the same, a device
@@ -98,7 +114,8 @@ function Get-WindowsAnswer([string[]]$Names) {
     }
     return $out
 }
-function Test-WindowsLookup($List) {
+function Test-WindowsLookup($List, [bool]$Public) {
+    if ($Public) { $List = @($List | Where-Object { $_.Need -ne 'asked' }) }          # Windows could ask the public server for them
     $right = @{}
     foreach ($r in $NameRows) { if (-not $right.ContainsKey($r.Name)) { $right[$r.Name] = $r.Trail.Ips } }
     foreach ($r in @($NameRows | Where-Object { $_.State -ne 'OK' })) { $right.Remove($r.Name) }
@@ -114,13 +131,15 @@ function Test-WindowsLookup($List) {
         $old = @(Get-DnsClientCache @Quiet | Where-Object { $_.Entry -in $gone -and [int]$_.Status -ne 0 } |
                 ForEach-Object { $_.Entry } | Select-Object -Unique)
         $text = "Windows on this node does not find $(Get-Many $gone.Count 'name') that the DNS servers know: "
-        $text += "$(@($gone | Select-Object -First 4) -join ', ')$(if ($gone.Count -gt 4) { ' and more' })."
+        $text += "$(Get-Some $gone)."
         if ($old.Count) { $text += " For $($old.Count) of them Windows remembers an old answer." }
         & $add $text 'dns-client'
     }
     if ($else.Count) {
         $text = "Windows on this node leads $(Get-Many $else.Count 'name') to another place than the DNS servers: "
         $text += "$($else[0]) = $($said[$else[0]] -join ', ')."
+        $lines = @(Get-HostsLine | Where-Object { @($_.Names | Where-Object { $_ -in $else }).Count } | ForEach-Object { $_.No })
+        if ($lines.Count) { $text += " Its hosts file says so in line $($lines -join ', ')." }
         & $add $text 'dns-client'
     }
     $rules = @(Get-DnsClientNrptPolicy -Effective @Quiet | ForEach-Object { $_.Namespace } | Where-Object { $_ } | Select-Object -Unique)
@@ -129,14 +148,19 @@ function Test-WindowsLookup($List) {
 
 # Your own domain. The check before the deployment asks every DNS server for the name of the domain itself. The join asks for the
 # domain controllers. Old entries for the node or the cluster stand in the way: the cluster cannot write its own over them.
-function Test-NameDomain([string[]]$Servers, [bool]$Same) {
-    $name = $Domain
+function Get-DomainName {
+    if ($Domain) { return $Domain }
     $me = Get-CimInstance Win32_ComputerSystem @Quiet
-    if (-not $name -and $me.PartOfDomain) { $name = $me.Domain }
+    if ($me.PartOfDomain) { return $me.Domain }
+}
+function Test-NameDomain([string[]]$Servers, [bool]$Same) {
+    $name = Get-DomainName
     if (-not $name) { Write-Say 'Your domain was not tested. The deployment needs it on every DNS server. Give its name with -Domain contoso.com.'; return }
     $mine = @(if ($Same) { Get-NetIPAddress -AddressFamily IPv4 @Quiet | ForEach-Object { $_.IPAddress } })
-    $alive = @($NameRows | ForEach-Object { $_.Server } | Select-Object -Unique)
-    foreach ($s in @($Servers | Where-Object { $_ -in $alive })) { Test-DomainOn $s $name $mine }
+    foreach ($s in @($Servers | Where-Object { $_ -notin $NameDead -or $_ -in $NameBlind })) {
+        if ($s -notmatch $OpenDns) { Test-DomainOn $s $name $mine; continue }
+        Add-Fail "The DNS server $s is a public one. It cannot know your domain $name, so it was not asked for it." 'dns-domain' $s
+    }
 }
 function Test-DomainOn([string]$Server, [string]$Name, [string[]]$Mine) {
     $asks = @(@{ Name = $Name; Type = 'A' }, @{ Name = "_ldap._tcp.dc._msdcs.$Name"; Type = 'SRV' }, @{ Name = "$env:COMPUTERNAME.$Name"; Type = 'A' },
@@ -147,8 +171,19 @@ function Test-DomainOn([string]$Server, [string]$Name, [string[]]$Mine) {
         param($No, $Type)
         @($got[$No].Reply.Rows | Where-Object { $_.Part -eq 1 -and $_.Type -eq $Type } | ForEach-Object { $_.Value } | Select-Object -Unique)
     }
+    # A big domain has a long list of domain controllers. It does not fit into UDP.
+    if (@($got[0], $got[1] | Where-Object { $_.State -eq 'cut' }).Count) {
+        Add-Fail "The DNS server $Server knows the domain $Name, but its answer is too long for UDP, and it does not answer over TCP port 53." 'dns-tcp' $Server
+        return
+    }
     $dc = @(& $row 1 33)
-    $miss = @(if (-not @(& $row 0 1).Count) { "the name $Name itself" }; if (-not $dc.Count) { "its domain controllers (_ldap._tcp.dc._msdcs.$Name)" })
+    $code = {
+        param($No)
+        if ($got[$No].State -ne 'answer') { return $got[$No].State }
+        if ($got[$No].Reply.Code -eq 'NOERROR') { 'no entry' } else { $got[$No].Reply.Code }
+    }
+    $miss = @(if (-not @(& $row 0 1).Count) { "the name $Name itself ($(& $code 0))" }
+        if (-not $dc.Count) { "its domain controllers (_ldap._tcp.dc._msdcs.$Name, $(& $code 1))" })
     if ($miss.Count) { Add-Fail "The DNS server $Server does not know $($miss -join ' and ')." 'dns-domain' $Server; return }
     $trails = Get-DnsTrail $Server @($dc | Select-Object -First 16)
     $lost = @($trails | Where-Object { -not $_.Good } | ForEach-Object { $_.Name })

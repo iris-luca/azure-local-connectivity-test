@@ -3,7 +3,8 @@
 # A fake network on 127.x.x.x plays the good and the bad cases (fake-net.ps1). Every check is one line: OK or FAILED.
 param(
     [string]$Only = '',    # shows only the checks whose number fits, such as 'A-0'
-    [ValidateSet('all', 'net', 'dns')][string]$Which = 'all',    # dns = part 2, net = everything else. Two windows can run them at the same time.
+    # dns = the names, run = a whole run of part 2, fix = -Fix and -WatchMinutes, net = everything else. Four windows can run them at the same time.
+    [ValidateSet('all', 'net', 'dns', 'run', 'fix')][string]$Which = 'all',
     [string]$Keep = ''     # a folder for the report of the bad network, to look at it
 )
 $here = Split-Path -Parent $PSCommandPath
@@ -21,7 +22,7 @@ function Check([string]$Id, [string]$What, $Right, $Got = '') {
 }
 function Clear-Run {
     $Findings.Clear(); $Tested.Clear(); $script:Way = ''; $script:PartNo = 5; $script:IsAdmin = $false
-    $script:NameRows = @(); $script:NameItems = @(); $script:NameDead = @(); $script:Caught = $false; $Outside.Clear()
+    $script:NameRows = @(); $script:NameItems = @(); $script:NameDead = @(); $script:NameBlind = @(); $script:Caught = $false; $Outside.Clear(); $OutShut.Clear()
 }
 function New-Target([string]$Name, [int]$Port, [string]$Scheme = 'https', [string]$Path = '/', [string]$Expect = '', [string]$Need = 'register', [string]$Rule = '') {
     [pscustomobject]@{ Group = 'arc'; Need = $Need; Name = $Name; Port = $Port; Tls = ($Scheme -eq 'https'); Path = $Path; Address = "${Scheme}://$Name$Path"
@@ -72,14 +73,24 @@ $start = { param([string]$Ip, [int]$Port, [string]$Mode, $Cert)
     if ($Port) { [FakeDns]::Ports["${Ip}:$Port"] = $s.Port }
     $s }
 $map = [FakeDns]::Map
+# The checks play commands of Windows, some of which change a computer. A stand-in holds only when its module is loaded before: a module
+# that is loaded later puts the real command in its place. So the modules come first, and every check that could change something asks here.
+Import-Module DnsClient, NetAdapter, NetTCPIP, CimCmdlets
+function Assert-StandIn([string[]]$Names) {
+    foreach ($n in $Names) { if ((Get-Command $n).ModuleName) { throw "STOP: $n is the real command of Windows, not the stand-in of this check" } }
+}
 # A port where nobody listens, and a folder for the files of the checks
 $free = & $start '127.0.0.5' 0 'close' $null; $shutPort = $free.Port; $free.Dispose()
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) "azlc-$PID"
 
 try {
-    # Two sets that need nothing of each other. DNS comes last, because it plays many commands of Windows.
-    if ($Which -ne 'dns') { . (Join-Path $here 'net-checks.ps1') }
-    if ($Which -ne 'net') { . (Join-Path $here 'dns-checks.ps1') }
+    # Sets that need nothing of each other. DNS comes last, because it plays many commands of Windows.
+    if ($Which -in 'all', 'net') { . (Join-Path $here 'net-checks.ps1') }
+    if ($Which -ne 'net') { . (Join-Path $here 'dns-world.ps1') }
+    if ($Which -in 'all', 'dns') { . (Join-Path $here 'dns-checks.ps1') }
+    if ($Which -in 'all', 'run', 'fix') { . (Join-Path $here 'dns-node.ps1') }
+    if ($Which -in 'all', 'run') { . (Join-Path $here 'dns-run-checks.ps1') }
+    if ($Which -in 'all', 'fix') { . (Join-Path $here 'dns-fix-checks.ps1') }
 }
 finally {
     foreach ($s in $servers) { $s.Dispose() }

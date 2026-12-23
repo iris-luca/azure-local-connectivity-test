@@ -12,6 +12,7 @@ function Show-DnsRole($List) {
         $looks = [bool](Get-DnsServerRecursion).Enable
     }
     catch { Add-Note "The settings of this DNS server cannot be read: $(Get-ErrorText $_)"; return }
+    $script:NameUsers = Get-NameUser
     if (-not $looks) { Add-RoleFail 'On this DNS server, recursion is switched off: it asks nobody for names of the internet.' 'dns-refuse' }
     foreach ($z in $zones) { Test-RoleZone $z $names }
     foreach ($ip in @($ahead.IPAddress | Where-Object { $_ })) { Test-RoleForwarder "$ip" $names '' }
@@ -22,7 +23,27 @@ function Show-DnsRole($List) {
     $rules = @(Get-DnsServerQueryResolutionPolicy @Quiet)
     if ($rules.Count) { Write-Say "This DNS server has $(Get-Many $rules.Count 'rule') of its own for questions: Get-DnsServerQueryResolutionPolicy" }
 }
-function Add-RoleFail([string]$Text, [string]$Cause) { Add-Finding 'FAIL' $Text $Cause 'role' }
+# With a proxy, the nodes do not need this server for names of Azure. Then a fault is only a note.
+function Add-RoleFail([string]$Text, [string]$Cause) { Add-Finding $(if ($script:Way) { 'NOTE' } else { 'FAIL' }) $Text $Cause 'role' }
+
+# Which names of the list lead over which other names? So a fault of an alias can be judged like the names that need it.
+function Get-NameUser {
+    $out = @{}
+    $byName = @{}
+    foreach ($i in $NameItems) { $byName[$i.Name] = $i }
+    foreach ($t in @($NameRows | ForEach-Object { $_.Trail }) + @($Outside.Values) + @($NameItems | ForEach-Object { @{ Name = $_.Name; Way = @($_.Name) } })) {
+        $item = $byName[$t.Name]
+        if (-not $item) { continue }
+        foreach ($n in $t.Way) { if (-not $out[$n]) { $out[$n] = @{} }; $out[$n][$item.Name] = $item }
+    }
+    return $out
+}
+# A name that public DNS does not know either is only a note too: Microsoft has taken it away.
+function Test-SoftName([string]$Name) {
+    $users = @($script:NameUsers[$Name].Values | Where-Object { $_ })
+    $hard = @($users | Where-Object { -not (Test-SoftItem $_) -and -not ($Outside[$_.Name] -and -not $Outside[$_.Name].Good) })
+    return [bool]$script:Way -or ($users.Count -and -not $hard.Count)
+}
 
 # A zone of this server that lies on the way of a name. The server answers for it alone, and never asks anybody else.
 function Test-RoleZone($Zone, [string[]]$Names) {
@@ -53,14 +74,17 @@ function Test-RoleForwarder([string]$Server, [string[]]$Names, [string]$Zone) {
     $got = Get-DnsTrail $Server $Names
     $bad = @($got | Where-Object { -not $_.Good })
     if (-not $bad.Count) { Add-Finding 'OK' "$what knows every name of the list that belongs to it ($($Names.Count))." '' 'role'; return }
-    if (-not @($got | Where-Object { $_.Good -or $_.Code -notin 'silent', 'closed' }).Count) {
-        Add-RoleFail "$what gives no answer to this server." 'dns-dead'
-        return
-    }
-    foreach ($g in @($bad | Group-Object { (Get-NameReason $_).Why })) {
-        $some = @($g.Group | Select-Object -First 4 | ForEach-Object { "$($_.Name)$(if ($_.At -ne $_.Name) { " at $($_.At)" })" }) -join ', '
-        if ($g.Count -gt 4) { $some += ' and more' }
-        Add-RoleFail "$what gives no address for $(Get-Many $g.Count 'name') ($some): $($g.Name)." (Get-NameReason $g.Group[0]).Cause
+    $state = Get-ServerState $Server $got
+    if ($state -eq 'blind') { Add-RoleFail (Get-BlindText $what) 'dns-fail'; return }
+    if ($state) { Add-RoleFail "$what gives no answer to this server." 'dns-dead'; return }
+    # Does the rest of the world know these names? Asked only for names of Azure, never for one of your own.
+    Find-Outside @($bad | ForEach-Object { $_.Name } | Where-Object { 'asked' -notin @($script:NameUsers[$_].Values | ForEach-Object { $_.Need }) })
+    foreach ($g in @($bad | Group-Object { [bool](Test-SoftName $_.Name) }, { (Get-NameReason $_).Why })) {
+        $one = $g.Group[0]
+        $said = Get-NameReason $one
+        $some = Get-Some @($g.Group | ForEach-Object { "$($_.Name)$(if ($_.At -ne $_.Name) { " at $($_.At)" })" })
+        $state = if (Test-SoftName $one.Name) { 'NOTE' } else { 'FAIL' }
+        Add-Finding $state "$what gives no address for $(Get-Many $g.Count 'name') ($some): $($said.Why)." $said.Cause 'role'
     }
 }
 #endregion

@@ -75,18 +75,27 @@ function Test-OwnWall {
     if (-not $shut.Count -and -not $rules.Count) { Add-Ok 'The firewall of Windows blocks nothing that goes out.' }
 }
 
-# The hosts file wins over DNS. An old entry for a name of Microsoft leads to a wrong server.
+# The hosts file wins over DNS. An old entry for a name of Microsoft leads to a wrong server. What counts is the domain at the end of
+# a name: a server of your own can be called windows-fs01, and a comment can say anything. Theirs = the names of Microsoft in a line.
 $HostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
-$HostsWords = 'microsoft|azure|windows|digicert|globalsign|msft|visualstudio'
-function Get-HostsLine([switch]$All) {
-    $lines = @(Get-Content -LiteralPath $HostsFile @Quiet | ForEach-Object { ($_ -replace '#.*', '').Trim() } | Where-Object { $_ })
-    return @($lines | Where-Object { $All -or $_ -match $HostsWords })
+function Get-HostsLine {
+    $no = 0
+    foreach ($line in @(Get-Content -LiteralPath $HostsFile @Quiet)) {
+        $no++
+        $names = @(($line -replace '#.*').Trim() -split '\s+' | Where-Object { $_ } | Select-Object -Skip 1)
+        if (-not $names.Count) { continue }
+        $theirs = @($names | Where-Object { $_ -like '*.*' -and (@($_.TrimEnd('.').Split('.') | Select-Object -Last 2) -join '.') -in $NameDomains })
+        [pscustomobject]@{ No = $no; Text = $line.Trim(); Names = $names; Theirs = $theirs }
+    }
 }
 function Test-HostsFile {
-    $lines = @(Get-HostsLine -All)
-    $bad = @(Get-HostsLine)
-    if ($bad.Count) { Add-Fail "The hosts file has $($bad.Count) entries for names of Microsoft: $(@($bad | Select-Object -First 3) -join '; ')" 'node-hosts' }
-    elseif ($lines.Count) { Add-Note "The hosts file has $($lines.Count) entries, none for a name of Microsoft." }
+    $lines = @(Get-HostsLine)
+    $bad = @($lines | Where-Object { $_.Theirs.Count })
+    if ($bad.Count) {
+        $some = @($bad | Select-Object -First 3 | ForEach-Object { "line $($_.No): $($_.Text)" }) -join '; '
+        Add-Fail "The hosts file has $(Get-Many $bad.Count 'line') with names of Microsoft: $some" 'node-hosts'
+    }
+    elseif ($lines.Count) { Add-Note "The hosts file has $(Get-Many $lines.Count 'line') with names, none of them a name of Microsoft." }
     else { Add-Ok 'The hosts file is empty.' }
 }
 #endregion

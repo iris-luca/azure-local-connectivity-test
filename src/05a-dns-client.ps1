@@ -4,7 +4,9 @@
 # does: over UDP, and over TCP when an answer is too long for UDP. It only asks, and it uses no memory of Windows.
 $DnsType = @{ A = 1; CNAME = 5; SOA = 6; SRV = 33 }
 $DnsCode = @{ 0 = 'NOERROR'; 1 = 'FORMERR'; 2 = 'SERVFAIL'; 3 = 'NXDOMAIN'; 4 = 'NOTIMP'; 5 = 'REFUSED' }
+$KnownAsk = @{ Name = '127.in-addr.arpa'; Type = 'SOA' }   # every DNS server knows this by itself, also when it finds out nothing else
 $DnsWait = 2000, 3000, 5000                   # how long to wait for an answer: the first time, the second, the third
+$DnsMute = 'silent', 'closed', 'noway'        # the states of a server that says nothing at all
 $DnsPort = @{}                                # the checks of this script let a server listen on another port than 53
 function Get-DnsPort([string]$Server) { if ($DnsPort[$Server]) { return $DnsPort[$Server] }; return 53 }
 
@@ -13,18 +15,22 @@ function New-DnsAsk($Ask, [int]$Id) {
     $bytes = New-Object System.Collections.Generic.List[byte]
     foreach ($x in ($Id -shr 8), ($Id -band 255), 1, $(if ($Ask.Unchecked) { 16 } else { 0 }), 0, 1, 0, 0, 0, 0, 0, 0) { $bytes.Add([byte]$x) }
     foreach ($label in $Ask.Name.TrimEnd('.').Split('.')) {
-        $bytes.Add([byte]$label.Length)
-        $bytes.AddRange([System.Text.Encoding]::ASCII.GetBytes($label))
+        $text = [System.Text.Encoding]::UTF8.GetBytes($label)
+        $bytes.Add([byte]$text.Length)
+        $bytes.AddRange($text)
     }
     foreach ($x in 0, 0, $DnsType[$Ask.Type], 0, 1) { $bytes.Add([byte]$x) }
     return , $bytes.ToArray()
 }
 
-# One name out of an answer. A name can point to an earlier place in the same answer; a ring of such pointers is an error.
-function Read-DnsName([byte[]]$Data, [int]$At) {
+# One name out of an answer. A name can point to an earlier place in the same answer; a ring of such pointers is an error. So is a
+# name that is too long, or one with other characters than letters, digits, - and _: these texts go into commands that somebody
+# copies. Loose = the name is only shown, so every such character turns into a question mark.
+function Read-DnsName([byte[]]$Data, [int]$At, [switch]$Loose) {
     $labels = @()
     $next = -1
     $jumps = 0
+    $size = 0
     while ($true) {
         if ($At -ge $Data.Length) { throw 'the answer is cut' }
         $n = [int]$Data[$At]
@@ -36,7 +42,12 @@ function Read-DnsName([byte[]]$Data, [int]$At) {
             if ($jumps -gt 40) { throw 'the names of the answer run in a ring' }
             continue
         }
-        $labels += [System.Text.Encoding]::ASCII.GetString($Data, $At + 1, $n)
+        $size += $n + 1
+        if ($n -gt 63 -or $size -gt 254 -or $At + $n -ge $Data.Length) { throw 'the answer holds a name that is too long' }
+        $label = [System.Text.Encoding]::UTF8.GetString($Data, $At + 1, $n)
+        $plain = $label -replace '[^\p{L}\p{N}_-]', '?'
+        if (-not $Loose -and $plain -ne $label) { throw 'the answer holds a name with characters that no name has' }
+        $labels += $plain
         $At += $n + 1
     }
     return @{ Name = ($labels -join '.').ToLowerInvariant(); Next = $(if ($next -ge 0) { $next } else { $At }) }
@@ -54,7 +65,8 @@ function Read-DnsRow([byte[]]$Data, [int]$At) {
     if ($At + $size -gt $Data.Length) { throw 'the answer is cut' }
     $value = switch ($type) {
         1 { $Data[$At..($At + 3)] -join '.' }
-        { $_ -in 5, 6 } { (Read-DnsName $Data $At).Name }            # the goal of an alias; the first server of a zone
+        5 { (Read-DnsName $Data $At).Name }                          # the goal of an alias
+        6 { (Read-DnsName $Data $At -Loose).Name }                   # the first server of a zone
         33 { (Read-DnsName $Data ($At + 6)).Name }
     }
     return @{ Row = @{ Part = 0; Name = $n.Name; Type = $type; Ttl = $ttl; Value = "$value" }; Next = $At + $size }
@@ -71,6 +83,7 @@ function Read-DnsReply([byte[]]$Data) {
     if (256 * $Data[4] + $Data[5]) { $n = Read-DnsName $Data $at; $r.Name = $n.Name; $at = $n.Next + 4 }
     if ($r.Cut) { return $r }
     $parts = @(1) * (256 * $Data[6] + $Data[7]) + @(2) * (256 * $Data[8] + $Data[9]) + @(3) * (256 * $Data[10] + $Data[11])
+    if ($parts.Count -gt 3000) { throw 'the answer holds too many rows' }
     foreach ($part in $parts) {
         try { $one = Read-DnsRow $Data $at } catch { if ($part -eq 3) { break }; throw }
         $one.Row.Part = $part
@@ -81,8 +94,8 @@ function Read-DnsReply([byte[]]$Data) {
 }
 
 # Asks one server many questions at the same time, over UDP. A question without an answer is asked again, twice. One result
-# for every question, in the same order. State: answer, silent (nobody answers), closed (no DNS server listens there) or
-# broken (an answer came that nobody can read). Ms = from the first question to the answer.
+# for every question, in the same order. State: answer, silent (nobody answers), closed (no DNS server listens there), noway
+# (this computer has no route to it) or broken (an answer came that nobody can read). Ms = from the first question to the answer.
 function Send-DnsList([string]$Server, $Asks, [int[]]$Wait = $DnsWait) {
     $Asks = @($Asks)
     $out = @(foreach ($a in $Asks) { @{ Server = $Server; Name = $a.Name; Type = $a.Type; State = 'silent'; Reply = $null; Ms = 0; Way = 'UDP' } })
@@ -95,7 +108,7 @@ function Send-DnsList([string]$Server, $Asks, [int[]]$Wait = $DnsWait) {
     $time = [System.Diagnostics.Stopwatch]::StartNew()
     $udp = New-Object System.Net.Sockets.UdpClient -ArgumentList ([System.Net.IPAddress]$Server).AddressFamily
     try {
-        $udp.Connect($Server, (Get-DnsPort $Server))
+        try { $udp.Connect($Server, (Get-DnsPort $Server)) } catch { foreach ($o in $out) { $o.State = 'noway' }; return , $out }
         while ($todo.Count -or $open.Count) {
             while ($todo.Count -and $open.Count -lt 25) {
                 $one = $todo.Dequeue()
@@ -182,7 +195,8 @@ function Send-DnsAsk([string]$Server, $Asks, [int[]]$Wait = $DnsWait) {
 
 # The same over HTTPS (port 443), for public DNS servers: many networks let only their own DNS servers use port 53. An answer
 # counts only when the certificate is a public one. So nobody on the way can change it.
-function Send-DnsWeb([string]$Server, $Asks) {
+function Send-DnsWeb([string]$Server, $Asks, [int]$Seconds = $TimeoutSeconds) {
+    $TimeoutSeconds = [Math]::Min($Seconds, $TimeoutSeconds)                          # Invoke-Probe takes its limit from here
     $Asks = @($Asks)
     $latin = [System.Text.Encoding]::GetEncoding(28591)
     $list = @(foreach ($a in $Asks) {

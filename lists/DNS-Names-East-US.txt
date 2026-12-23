@@ -1,5 +1,5 @@
 ﻿WHAT AN AZURE LOCAL NODE MUST BE ABLE TO LOOK UP IN DNS, REGION EAST US
-Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
+Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 18:52 UTC.
 
 1. THE NAMES (86). Every DNS server of every node must give an address for each of them.
 
@@ -188,46 +188,46 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
       > login.mso.msidentity.com
       > ak.privatelink.msidentity.com
       > www.tm.a.prd.aadg.akadns.net
-      = 20.190.135.5, 20.190.135.2, 40.126.28.18, 40.126.28.11, 20.190.135.16, 40.126.7.32, 20.190.135.7, 40.126.28.12
+      = 20.190.157.13, 20.190.157.2, 40.126.29.10, 40.126.29.13, 40.126.29.5, 20.190.157.3, 20.190.157.4, 40.126.29.7
 
    login.windows.net
       > a.privatelink.msidentity.com
       > prda.aadg.msidentity.com
       > www.tm.a.prd.aadg.akadns.net
-      = 40.126.29.6, 20.190.157.15, 20.190.157.2, 20.190.157.3, 40.126.29.14, 40.126.29.7, 40.126.29.5, 20.190.157.12
+      = 20.190.157.0, 40.126.29.9, 40.126.29.11, 40.126.29.7, 40.126.29.8, 20.190.157.3, 20.190.157.4, 20.190.157.2
 
    login.microsoft.com
       > a.privatelink.msidentity.com
       > prda.aadg.msidentity.com
       > www.tm.a.prd.aadg.akadns.net
-      = 40.126.28.20, 20.190.135.5, 40.126.28.11, 20.190.135.4, 40.126.28.14, 40.126.28.22, 40.126.7.35, 40.126.7.32
+      = 20.190.135.5, 20.190.135.17, 40.126.28.18, 20.190.135.7, 20.190.135.18, 20.190.135.6, 40.126.7.35, 20.190.135.19
 
    eastus.login.microsoft.com
       > eus.r.prd.aadg.msidentity.com
       > est.tm.r.prd.aadg.akadns.net
-      = 20.190.151.2, 40.126.23.134, 40.126.23.66
+      = 20.190.151.2, 40.126.23.66, 40.126.23.134
 
    sts.windows.net
       > a.privatelink.msidentity.com
       > prda.aadg.msidentity.com
       > www.tm.a.prd.aadg.akadns.net
-      = 20.190.135.7, 40.126.28.13, 40.126.28.20, 40.126.7.32, 20.190.135.5, 20.190.135.2, 40.126.28.12, 40.126.28.14
+      = 20.190.135.7, 20.190.135.2, 20.190.135.17, 40.126.28.19, 40.126.28.12, 20.190.135.4, 40.126.7.35, 40.126.28.20
 
    pas.windows.net
       > prdf.aadg.msidentity.com
       > www.tm.f.prd.aadg.akadns.net
-      = 20.190.152.23, 20.190.152.144, 40.126.24.145, 20.190.152.80, 40.126.24.16
+      = 40.126.24.145, 20.190.152.23, 40.126.24.16, 20.190.152.80, 20.190.152.144
 
    graph.microsoft.com
       > ags.privatelink.msidentity.com
-      > www.tm.prd.ags.trafficmanager.net
-      = 20.190.152.34, 20.190.152.102, 20.190.152.107, 20.190.152.153, 40.126.24.96, 40.126.24.152, 40.126.24.153, 40.126.24.154
+      > www.tm.prd.ags.akadns.net
+      = 40.126.23.99, 40.126.23.96, 40.126.23.162, 40.126.23.42, 40.126.23.46, 20.190.151.33, 40.126.23.26, 20.190.151.101
 
    graph.windows.net
       > na.privatelink.msidentity.com
       > prdf.aadg.msidentity.com
       > www.tm.f.prd.aadg.akadns.net
-      = 20.190.152.23, 20.190.152.144, 40.126.24.16, 40.126.24.145, 20.190.152.80
+      = 20.190.152.23, 20.190.152.144, 40.126.24.16, 20.190.152.80, 40.126.24.145
 
    management.azure.com
       > management.privatelink.azure.com
@@ -241,21 +241,21 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
       > gbl.his.hybridcompute.trafficmanager.net
       > hcrpprodglobalafdendpoint-adf3d5h5c3hacre9.b01.azurefd.net
       > mr-b01.tm-azurefd.net
-      = 150.171.109.71
+      = 150.171.109.117
 
    eus.his.arc.azure.com
       > eus.privatelink.his.arc.azure.com
       > eus.his.hybridcompute.trafficmanager.net
       > hcrpprodglobalafdendpoint-adf3d5h5c3hacre9.b01.azurefd.net
       > mr-b01.tm-azurefd.net
-      = 150.171.109.71
+      = 150.171.109.117
 
    northamerica-ats.his.arc.azure.com
       > northamerica-ats.privatelink.his.arc.azure.com
       > northamerica-ats-arc.trafficmanager.net
       > hcrpprodglobalafdendpoint-adf3d5h5c3hacre9.b01.azurefd.net
       > mr-b01.tm-azurefd.net
-      = 150.171.109.67
+      = 150.171.109.71
 
    eastus-gas.guestconfiguration.azure.com
       > eastus-gas.privatelink.guestconfiguration.azure.com
@@ -276,7 +276,7 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
       > afd-agentserviceapi.trafficmanager.net
       > agentserviceapi.arc-0001.arc-msedge.net
       > arc-0001.arc-msedge.net
-      = 172.202.65.10, 172.202.64.10
+      = 172.202.64.10, 172.202.65.10
 
    guestnotificationservice.azure.com
       > azgnstm.trafficmanager.net
@@ -292,7 +292,7 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
    www.powershellgallery.com
       > frontdoor-powershellgallery-cthqd0epb9c7c8fe.z01.azurefd.net
       > mr-z01.tm-azurefd.net
-      = 150.171.109.67
+      = 150.171.109.71
 
    portal.azure.com
       > portal-prod-02-linkage.trafficmanager.net
@@ -325,7 +325,7 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
    dp.stackhci.azure.com
       > azurestackhci-e4b6eyaxambmdwch.z01.azurefd.net
       > mr-z01.tm-azurefd.net
-      = 150.171.109.67
+      = 150.171.109.71
 
    licensing.platform.edge.azure.com
       > azs-cs-fd-a8ghh0e0hyc9fvgv.z01.azurefd.net
@@ -335,13 +335,13 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
    billing.platform.edge.azure.com
       > azs-cs-fd-a8ghh0e0hyc9fvgv.z01.azurefd.net
       > mr-z01.tm-azurefd.net
-      = 150.171.109.117
+      = 150.171.109.71
 
    azurestackreleases.download.prss.microsoft.com
       > sundry-star-net-geo-nocn.trafficmanager.net
       > download.prss.microsoft.com.akamaized.net
       > a308.dscd.akamai.net
-      = 23.192.36.211, 23.192.36.228
+      = 23.192.36.228, 23.192.36.211
 
    hciarcvmsstorage.z13.web.core.windows.net
       > web.mnz22prdstr15c.store.core.windows.net
@@ -349,8 +349,8 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
 
    settings-win.data.microsoft.com
       > atm-settingsfe-prod-geo2.trafficmanager.net
-      > settings-prod-wus2-2-tagged.westus2.cloudapp.azure.com
-      = 20.42.179.204
+      > settings-prod-wus2-1-tagged.westus2.cloudapp.azure.com
+      = 20.42.179.192
 
    azurestackhci.azurefd.net
       > mr-azurefd.tm-azurefd.net
@@ -364,13 +364,13 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
 
    azurewatsonanalysis-prod.core.windows.net
       > azwtraffic-prod.trafficmanager.net
-      > azw-anse-prod-v1.westus2.cloudapp.azure.com
-      = 74.179.55.106
+      > azw-anse-prod-v1.centralus.cloudapp.azure.com
+      = 135.233.45.216
 
    www.msftconnecttest.com
       > www.msftconnecttest.com.edgesuite.net
       > a39.d.akamai.net
-      = 23.192.36.244, 23.192.36.219
+      = 23.193.117.237, 23.213.40.108, 23.213.40.105
 
    hciarcvmscontainerregistry.azurecr.io
       > eus1.fe.azcr.io
@@ -418,7 +418,7 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
    westus.data.mcr.microsoft.com
       > mcrwusdata.trafficmanager.net
       > mcr-0001.mcr-msedge.net
-      = 150.171.69.10, 150.171.70.10
+      = 150.171.70.10, 150.171.69.10
 
    eastus.data.mcr.microsoft.com
       > mcreusdata.trafficmanager.net
@@ -458,7 +458,7 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
    eastus.dp.prod.appliances.azure.com
       > fd-eastus-prod.azurefd.net
       > mr-azurefd.tm-azurefd.net
-      = 150.171.109.71
+      = 150.171.109.117
 
    arcplatformcliextprod.blob.core.windows.net
       > blob.mnz22prdstr02c.store.core.windows.net
@@ -476,9 +476,8 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
    msk8s.sb.tlu.dl.delivery.mp.microsoft.com
       > star.sb.tlu.dl.delivery.mp.microsoft.com.delivery.microsoft.com
       > cdp-f-ssl-tlu-net.trafficmanager.net
-      > star.sb.tlu.dl.delivery.mp.microsoft.com.edgesuite.net
-      > a2033.dscd.akamai.net
-      = 23.192.36.197, 23.192.36.228
+      > fg.microsoft.map.fastly.net
+      = 199.232.210.172, 199.232.214.172
 
    packages.microsoft.com
       > pmc-prod-afd-endpoint-evdhh8f8byhsezfp.b01.azurefd.net
@@ -487,7 +486,7 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
       > azurefd-t-fb-prod.trafficmanager.net
       > dual.part-0013.t-0009.fb-t-msedge.net
       > part-0013.t-0009.fb-t-msedge.net
-      = 13.107.226.41, 13.107.253.41
+      = 13.107.253.41, 13.107.226.41
 
    hybridaksstorage.z13.web.core.windows.net
       > web.blz22prdstr29a.store.core.windows.net
@@ -496,12 +495,12 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
    fe3cr.delivery.mp.microsoft.com
       > fe3.delivery.mp.microsoft.com
       > glb.cws.prod.dcat.dsp.trafficmanager.net
-      = 135.232.92.97
+      = 74.179.77.164
 
    geo.prod.do.dsp.mp.microsoft.com
       > geo.prod.do.dsp.trafficmanager.net
-      > array603.prod.do.dsp.mp.microsoft.com
-      = 72.145.35.98
+      > array611.prod.do.dsp.mp.microsoft.com
+      = 72.145.35.106
 
    k8connecthelm.azureedge.net
       > k8connecthelm.afd.azureedge.net
@@ -511,7 +510,7 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
    k8sconnectcsp.azureedge.net
       > k8sconnectcsp.afd.azureedge.net
       > mr-afd-azuredge.tm-azurefd.net
-      = 150.171.109.67
+      = 150.171.109.71
 
    eastus.obo.arc.azure.com
       > eastus.privatelink.obo.arc.azure.com
@@ -526,7 +525,7 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
 
    gcs.prod.monitoring.core.windows.net
       > warmpath-prod-nested.trafficmanager.net
-      = 52.167.109.72
+      = 52.179.200.137
 
    global.prod.microsoftmetrics.com
       > azglobal.prod.microsoftmetrics.com
@@ -543,29 +542,29 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
 
    prod5.prod.hot.ingestion.msftcloudes.com
       > gig-hot-prod-prod5.trafficmanager.net
-      = 20.189.172.75
+      = 20.37.152.69
 
    adhs.events.data.microsoft.com
       > global.asimov.events.data.trafficmanager.net
-      > onedscolprdaue51.australiaeast.cloudapp.azure.com
-      = 40.79.163.155
+      > onedscolprdjpe51.japaneast.cloudapp.azure.com
+      = 20.89.1.10
 
    v20.events.data.microsoft.com
       > win-global-asimov-leafs-events-data.trafficmanager.net
-      > onedscolprdaue52.australiaeast.cloudapp.azure.com
-      = 40.79.163.154
+      > onedscolprdeus58.eastus.cloudapp.azure.com
+      = 74.151.238.138
 
    qos.prod.warm.ingest.monitor.core.windows.net
       > gig-warm-prod-qos.trafficmanager.net
-      = 20.161.204.11
+      = 104.208.170.155
 
    eastus-shared.prod.warm.ingest.monitor.core.windows.net
       > gig-warm-prod-shared-eastus.trafficmanager.net
-      = 48.194.2.190
+      = 48.194.2.131
 
    westus-shared.prod.warm.ingest.monitor.core.windows.net
       > gig-warm-prod-shared-westus.trafficmanager.net
-      = 20.66.2.209
+      = 52.190.161.112
 
    dc.services.visualstudio.com
       > dc.applicationinsights.microsoft.com
@@ -575,8 +574,8 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
       > dc.trafficmanager.net
       > eastus-global.in.applicationinsights.azure.com
       > gig-ai-prod-eastus-global.trafficmanager.net
-      > gig-ai-g-prod-eastus-3-app-v4-tag.eastus.cloudapp.azure.com
-      = 52.179.73.59
+      > gig-ai-g-prod-eastus-5-app-v4-tag.eastus.cloudapp.azure.com
+      = 52.179.73.36
 
    crl.microsoft.com
       > www.tm.crl.mspki.trafficmanager.net
@@ -591,28 +590,30 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
 
    ocsp.digicert.com
       > ocsp.edge.digicert.com
-      > ocsp.digicert.com.cdn.cloudflare.net
-      = 172.66.2.5, 162.159.142.9
-
-   ocsp2.globalsign.com
-      > ocsp.globalsign.com
-      > cdn-default.globalsigncdn.com
-      > prod.globalsign.map.fastly.net
-      = 151.101.66.133, 151.101.130.133, 151.101.194.133, 151.101.2.133
-
-   ts-crl.ws.symantec.com
-      > crl-symcprod.digicert.com
-      > mpki-crl.edge.digicert.com
-      > mpki-ocsp.digicert.com.cdn.cloudflare.net
-      = 162.159.142.9, 172.66.2.5
-
-   ts-ocsp.ws.symantec.com
-      > mpki-ocsp.digicert.com
-      > mpki-ocsp.edge.digicert.com
       > cdp1.digicert.com.akamaized.net
       > cdp1.digicert.com.akadns.net
       > eip-terr-na.cdp1.digicert.com.akahost.net
       = 23.11.33.159
+
+   ocsp2.globalsign.com
+      > ocsp.globalsign.com
+      > cdn-default.globalsigncdn.com
+      > cdn.globalsigncdn.com.cdn.cloudflare.net
+      = 104.18.21.226, 104.18.20.226
+
+   ts-crl.ws.symantec.com
+      > crl-symcprod.digicert.com
+      > mpki-crl.edge.digicert.com
+      > cdp1.digicert.com.akamaized.net
+      > cdp1.digicert.com.akadns.net
+      > eip-terr-na.cdp1.digicert.com.akahost.net
+      = 23.11.33.159
+
+   ts-ocsp.ws.symantec.com
+      > mpki-ocsp.digicert.com
+      > mpki-ocsp.edge.digicert.com
+      > mpki-ocsp.digicert.com.cdn.cloudflare.net
+      = 162.159.142.9, 172.66.2.5
 
    s.symcd.com
       > mpki-ocsp.digicert.com
@@ -629,8 +630,10 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
 
    crl3.digicert.com
       > crl.edge.digicert.com
-      > ocsp.digicert.com.cdn.cloudflare.net
-      = 162.159.142.9, 172.66.2.5
+      > cdp1.digicert.com.akamaized.net
+      > cdp1.digicert.com.akadns.net
+      > eip-terr-na.cdp1.digicert.com.akahost.net
+      = 23.11.33.159
 
    crl4.digicert.com
       > crl.edge.digicert.com
@@ -646,7 +649,7 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
       = 199.232.210.172, 199.232.214.172
 
    microsoft.com
-      = 150.171.109.74
+      = 150.171.109.73
 
    time.windows.com
       > twc.trafficmanager.net
@@ -654,14 +657,14 @@ Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 17:29 UTC.
 
    eastus-qos.prod.warm.ingest.monitor.core.windows.net
       > gig-warm-prod-qos-eastus.trafficmanager.net
-      = 20.62.132.6
+      = 20.62.132.88
 
    westus-mdm.prod.hot.ingest.monitor.core.windows.net
       > gig-hot-prod-mdm-westus-level1.trafficmanager.net
-      = 20.189.172.67
+      = 20.49.109.90
 
    cdn.oneget.org
       > tm-onegetcdn.trafficmanager.net
       > cdn-oneget-heh5f9bkcccke9b6.b02.azurefd.net
       > mr-b02.tm-azurefd.net
-      = 150.171.109.117
+      = 150.171.109.71

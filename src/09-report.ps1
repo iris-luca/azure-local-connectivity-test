@@ -113,7 +113,7 @@ function Save-Report([string]$Place, $Problems, $Rules) {
         Set-Content -LiteralPath (Join-Path $Place 'Rules-To-Ask-For.txt') -Value @(Get-RuleText $Rules) -Encoding UTF8
     }
     Save-Table @(Get-AllRule | Select-Object From, To, Port, Protocol, NeededFor, NoTlsInspection) (Join-Path $Place 'All-Rules-East-US.csv')
-    Save-NameFiles $Place
+    try { Save-NameFiles $Place } catch { Write-Say "The files of part 2 (DNS) could not be written: $(Get-ErrorText $_)" }
     Set-Content -LiteralPath (Join-Path $Place 'Connectivity-Report.html') -Value (Get-Page $Problems $Rules $rows) -Encoding UTF8
 }
 function Save-Table($Rows, [string]$File) { Set-Content -LiteralPath $File -Value @($Rows | ConvertTo-Csv @NoType) -Encoding UTF8 }
@@ -153,7 +153,7 @@ function Get-Page($Problems, $Rules, $Rows) {
         $page += "<h2>Rules to ask for</h2><p>From $from. Allow them by name, without TLS inspection.</p>"
         $page += Get-Table $Rules @('To', 'Port', 'Protocol', 'NeededFor', 'Seen')
     }
-    $page += Get-NamePage
+    try { $page += Get-NamePage } catch { $page += "<h2>DNS</h2><p>This part of the report could not be made: $(Get-Safe (Get-ErrorText $_))</p>" }
     $found = @($Findings | Where-Object { $_.Part -notin 5, 6 -or -not $_.Item } | Select-Object @{ n = 'Result'; e = { $_.State } }, Part, Text)
     $page += '<h2>What the parts found</h2>', (Get-Table $found @('Result', 'Part', 'Text'))
     if ($Rows.Count) {
@@ -171,10 +171,11 @@ function Get-NamePage {
     if (-not $NameItems.Count) { return }
     $servers = @(Get-TestedServer)
     $bad = @(Get-NameTable | Where-Object { $_.Result -ne 'OK' } | Sort-Object { @('FAIL', 'NOTE').IndexOf($_.Result) })
-    $safe = Get-Safe ($servers -join ', ')
-    if (-not $bad.Count) { return "<h2>DNS</h2><p>All $($NameItems.Count) names have a right address on every DNS server: $safe.</p>" }
-    "<h2>DNS: $($bad.Count) of $($NameItems.Count) names without a right address</h2><p>One column for every DNS server. The text for the DNS team is in " +
-    'DNS-To-Ask-For.txt, the whole list of names in DNS-Names.txt.</p>'
+    $safe = Get-Safe (@($servers | Where-Object { $_ -notin $NameDead }) -join ', ')
+    $dead = if ($NameDead.Count) { "<p class=""bad"">Not one name has an address on: $(Get-Safe ($NameDead -join ', ')).</p>" }
+    if (-not $bad.Count) { return "<h2>DNS</h2>$dead<p>All $($NameItems.Count) names have a right address on: $safe.</p>" }
+    "<h2>DNS: $($bad.Count) of $($NameItems.Count) names without a right address</h2>$dead<p>One column for every DNS server. The text for the DNS team is " +
+    'in DNS-To-Ask-For.txt, the whole list of names in DNS-Names.txt.</p>'
     Get-Table $bad (@('Result', 'Name') + $servers + @('BreaksAt', 'Zone', 'HeldBy'))
 }
 $PageStyle = @'

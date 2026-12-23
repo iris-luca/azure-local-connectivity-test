@@ -14,8 +14,10 @@ seen;cdn.oneget.org;443
 '@
 $NameRows = @()                               # the result of every name on every DNS server
 $NameItems = @()                              # the list of names itself
-$NameDead = @()                               # DNS servers without any answer
+$NameDead = @()                               # DNS servers without any answer of use
+$NameBlind = @()                              # those of them that are there, but find out nothing. They can still know your domain
 $Outside = @{}                                # what public DNS says about the names that fail
+$OutShut = @{}                                # ways to public DNS that are shut: they are not tried again for the next server
 
 function Get-NameList {
     $out = [ordered]@{}
@@ -43,12 +45,16 @@ function Get-NameServer {
         foreach ($row in @(Get-DnsClientServerAddress -AddressFamily $family @Quiet)) {
             if ($ports.Count -and $row.InterfaceIndex -notin $ports) { continue }
             foreach ($ip in @($row.ServerAddresses | Where-Object { $_ -and $_ -notlike 'fec0:0:0:ffff::*' })) {
+                if ($ip -match '^fe80:[^%]+$') { $ip = "$ip%$($row.InterfaceIndex)" }           # such an address holds only on its own port
                 [pscustomobject]@{ Server = "$ip"; Port = "$($row.InterfaceAlias)"; Index = $row.InterfaceIndex; Family = $family
                     Gate = ($row.InterfaceIndex -in $gates) }
             }
         }
     }
 }
+
+# What one server is asked for. A public one cannot know names of your own, and they are nobody's business there.
+function Get-AskList([string]$Server, $List) { return @($List | Where-Object { $_.Need -ne 'asked' -or $Server -notmatch $OpenDns }) }
 
 function Invoke-Part2 {
     $places = @(Get-NameServer)
@@ -76,18 +82,26 @@ function Invoke-Part2 {
 function Test-AllNames($Places, [string[]]$Servers, $List, [bool]$Same) {
     $script:NameRows = @()
     $script:NameDead = @()
+    $script:NameBlind = @()
     if ($Same) { Test-NameSettings $Places }
     Test-NameCaught
     foreach ($s in $Servers) { Test-NameServer $s $List }
+    # A dead server can be only a note: an IPv6 one, or any with a proxy. But when all of them are dead, nothing was tested, and that is never good.
+    if (-not ($NameRows.Count + $NameBlind.Count) -and -not @($Findings | Where-Object { $_.State -eq 'FAIL' -and $_.Item -in $Servers }).Count) {
+        Add-Fail 'No DNS server answered, so not one name was tested. A node needs DNS also with a proxy: for its domain and for the cluster.' 'dns-dead'
+    }
     if (Test-DnsRole) { Show-DnsRole $List }
-    if ($Same) { Test-WindowsLookup $List }
+    if ($Same) { Test-WindowsLookup $List ([bool]@($Servers | Where-Object { $_ -match $OpenDns }).Count) }
     Test-NameDomain $Servers $Same
 }
 
 # The settings of this node. What Microsoft asks for: the same DNS servers on every node, each of them knows the domain and the
 # internet, and none lies in the ranges that the resource bridge and Kubernetes use for themselves.
 $SelfDns = '^127\.|^::1$'
-$OpenDns = '^(8\.8\.[48]\.[48]|1\.[01]\.[01]\.1|9\.9\.9\.\d+|149\.112\.112\.\d+|208\.67\.22[02]\.\d+|168\.63\.129\.16)$'
+# Google, Cloudflare, Quad9, OpenDNS, Level 3, Neustar, AdGuard, CleanBrowsing, Control D, Comodo, Yandex, and the one of Azure itself.
+$OpenDns = '^((8\.8\.[48]\.[48]|1\.[01]\.[01]\.[123]|9\.9\.9\.\d+|149\.112\.112\.\d+|208\.67\.22[02]\.\d+|4\.2\.2\.[1-6]|64\.6\.6[45]\.6|' +
+    '156\.154\.7[01]\.\d+|94\.140\.1[45]\.\d+|185\.228\.16[89]\.\d+|76\.76\.(2|10)\.\d+|8\.(26\.56|20\.247)\.\d+|77\.88\.8\.\d+|168\.63\.129\.16)$|' +
+    '2001:4860:4860::|2606:4700:4700::|2620:fe::|2620:119:(35|53)::)'
 function Test-NameSettings($Places) {
     $before = $Findings.Count
     $own = @(Get-NetIPAddress @Quiet | ForEach-Object { $_.IPAddress })

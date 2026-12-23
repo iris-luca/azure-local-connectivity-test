@@ -17,13 +17,19 @@ function Get-BestTrail([string]$Name) {
     $rows = @($NameRows | Where-Object { $_.Name -eq $Name })
     return @(@($rows | Where-Object { $_.State -eq 'OK' }) + $rows | ForEach-Object { $_.Trail })[0]
 }
+# A server that gives no answer is a fault of its own. It makes a name bad only when no other server gave an address for it.
 function Get-NameTable {
+    $servers = @(Get-TestedServer)
     foreach ($item in $NameItems) {
         $mine = @($NameRows | Where-Object { $_.Name -eq $item.Name })
         $bad = @($mine | Where-Object { $_.State -ne 'OK' } | Sort-Object State)[0]
-        $row = [ordered]@{ Result = $(if ($bad) { $bad.State } else { 'OK' }); Name = $item.Name; NeededFor = $NeedShort[$item.Need]; Port = $item.Port }
+        $result = if ($bad) { $bad.State } elseif ($mine.Count) { 'OK' } elseif ($NameDead.Count -and -not $script:Way) { 'FAIL' } else { 'NOTE' }
+        $row = [ordered]@{ Result = $result; Name = $item.Name; NeededFor = $NeedShort[$item.Need]; Port = $item.Port }
+        foreach ($s in $servers) {
+            $row[$s] = $(if ($s -in $NameBlind) { 'the server finds out no name' } elseif ($s -in $NameDead) { 'the server gives no answer' }
+                else { 'not asked: a public server' })
+        }
         foreach ($m in $mine) { $row[$m.Server] = $(if ($m.State -eq 'OK') { $m.Trail.Ips -join ' ' } else { $m.Why }) }
-        foreach ($d in $NameDead) { $row[$d] = 'the server gives no answer'; if (-not $script:Way) { $row.Result = 'FAIL' } }
         $row.BreaksAt = "$(if ($bad -and -not $bad.Trail.Good) { $bad.Trail.At })"
         $row.Zone = "$($bad.Trail.Zone)"
         $row.HeldBy = "$($bad.Trail.Holder)"
@@ -34,8 +40,10 @@ function Get-NameTable {
 
 function Get-NameListText {
     $items = $NameItems
-    $ways = @(foreach ($i in $items) { Get-BestTrail $i.Name })
-    $far = @($ways | ForEach-Object { $_.Way } | ForEach-Object { $_.Split('.')[-2..-1] -join '.' })
+    $ways = @(@(foreach ($i in $items) { Get-BestTrail $i.Name }) | Where-Object { $_ })
+    # Only ways that end well: the way to a filter must not stand among the domains that the filter lets through.
+    $good = @($NameRows | Where-Object { $_.State -eq 'OK' } | ForEach-Object { $_.Trail }) + @($Outside.Values | Where-Object { $_.Good })
+    $far = @($good | ForEach-Object { $_.Way } | Where-Object { $_ -like '*.*' } | ForEach-Object { $_.Split('.')[-2..-1] -join '.' })
     'WHAT AN AZURE LOCAL NODE MUST BE ABLE TO LOOK UP IN DNS, REGION EAST US'
     "Made by Test-AzLocalConnectivity.ps1 1.1.0 on $([DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm')) UTC."
     ''
@@ -154,6 +162,13 @@ function Get-DnsText {
     foreach ($g in @($bad | Group-Object Server, Cause, Why)) { $n++; Get-DnsCase $n $g.Group }
     $other = @(Get-DnsOther)
     if ($other.Count) { ''; ''; $(if ($n) { 'ALSO SEEN' } else { 'WHAT IS WRONG' }); @($other | ForEach-Object { "   - $($_.Text)" }) }
+    if ($NameBlind.Count) {
+        ''
+        "   A server that finds out nothing ($($NameBlind -join ', ')). To see why, in PowerShell on this server:"
+        '      Get-DnsServerForwarder'
+        '      Test-DnsServer -IPAddress <address of the forwarder> -Context Forwarder'
+        '   To repair it: the server must reach every one of its forwarders on port 53, UDP and TCP. Take one out that does not answer.'
+    }
     ''
     ''
     'AFTER THE REPAIR'
@@ -169,7 +184,8 @@ function Get-TestedServer { @($NameRows | ForEach-Object { $_.Server }) + $NameD
 function Get-DnsOther {
     $keys = 'dns-dead', 'dns-domain', 'dns-own', 'dns-tcp', 'dns-caught'
     $whole = { param($f) $f.State -eq 'NOTE' -and $f.Cause -eq 'dns-zone' }                # a private zone in which nothing is missing yet
-    @($Findings | Where-Object { $_.Part -eq 2 -and $_.State -ne 'OK' -and ($_.Cause -in $keys -or $_.Item -eq 'role' -or (& $whole $_)) })
+    @($Findings | Where-Object { $_.Part -eq 2 -and $_.State -ne 'OK' -and
+            ($_.Cause -in $keys -or $_.Item -eq 'role' -or ($_.Cause -eq 'dns-fail' -and $_.Item -in $NameBlind) -or (& $whole $_)) })
 }
 function Get-DnsCase([int]$No, $Rows) {
     $one = $Rows[0]
@@ -202,9 +218,15 @@ function Save-NameFiles([string]$Place) {
 
 # One line for every run and every server, in a file beside the folders of the runs. So a repair can be followed: which names are
 # good again, and which ones are new.
+# When it is open in Excel, it cannot be written: this must not end the test.
 function Save-NameHistory([string[]]$Servers) {
     $file = Join-Path $Folder 'DNS-History.csv'
-    $old = @(if (Test-Path -LiteralPath $file) { Import-Csv -LiteralPath $file })
+    try { Add-NameHistory $file $Servers }
+    catch { Write-Say "This run does not stand in DNS-History.csv, because the file cannot be read or written: $(Get-ErrorText $_)" }
+}
+function Add-NameHistory([string]$File, [string[]]$Servers) {
+    $there = [bool](Get-Item -LiteralPath $File @Quiet).Length
+    $old = @(if ($there) { Import-Csv -LiteralPath $File })
     $names = @($NameItems | ForEach-Object { $_.Name })
     $rows = @(foreach ($s in $Servers) {
             $bad = @($NameRows | Where-Object { $_.Server -eq $s -and $_.State -ne 'OK' } | ForEach-Object { $_.Name })
@@ -214,14 +236,15 @@ function Save-NameHistory([string[]]$Servers) {
             [pscustomobject]@{ Time = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'); Node = $env:COMPUTERNAME; Server = $s; Names = $names.Count
                 Good = $names.Count - $bad.Count; NoRightAddress = $bad -join ' ' }
         })
-    Save-Table ($old + $rows) $file
+    $lines = @($rows | ConvertTo-Csv @NoType | Select-Object -Skip ([int]$there))            # the names of the columns stand there already
+    Add-Content -LiteralPath $File -Value $lines -Encoding UTF8
 }
 function Show-NameHistory([string]$Server, $Last, [string[]]$Bad, [string[]]$Names) {
     $was = @($Last.NoRightAddress -split ' ' | Where-Object { $_ -and $_ -in $Names })
     $mended = @($was | Where-Object { $_ -notin $Bad })
     $new = @($Bad | Where-Object { $_ -notin $was })
     if (-not $was.Count -and -not $Bad.Count) { return }
-    $some = { param($List) if ($List.Count) { " ($(@($List | Select-Object -First 3) -join ', ')$(if ($List.Count -gt 3) { ' and more' }))" } }
+    $some = { param($List) if ($List.Count) { " ($(Get-Some $List 3))" } }
     Write-Say ("${Server}, compared with $($Last.Time): good again: $($mended.Count)$(& $some $mended), " +
         "new faults: $($new.Count)$(& $some $new), still without a right address: $($Bad.Count - $new.Count).")
 }

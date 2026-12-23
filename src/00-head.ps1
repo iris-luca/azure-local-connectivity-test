@@ -74,7 +74,9 @@ if ("$($ExecutionContext.SessionState.LanguageMode)" -ne 'FullLanguage') {
 $ErrorActionPreference = 'Stop'
 $Quiet = @{ ErrorAction = 'SilentlyContinue' }     # for reads that may find nothing
 $Unknown = "$(@($args)[0])"                        # a parameter that this script does not have: PowerShell itself says nothing
-# Started with "powershell -File", a list such as 2,5 arrives as one text. So every list is taken apart here.
+# Started with "powershell -File", a list such as 2,5 arrives as one text. So every list is taken apart here. With a space after the
+# comma, the rest of the list lands in another parameter: the comma at the end of a part gives that away.
+$Loose = @(@($Part) + $OtherNode + $DnsServer + $ExtraName + $Proxy | Where-Object { "$_" -match '^\s*,|,\s*$' }).Count
 $OtherNode = @($OtherNode -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $Chosen = @($Part -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Sort-Object -Unique)
 $DnsServer = @($DnsServer -split '[,; ]+' | Where-Object { $_ } | Select-Object -Unique)
@@ -107,6 +109,9 @@ function Write-Marked([string]$Mark, [string]$Text, [string]$Color) {
     Write-Host "  $Mark$Text" @look
 }
 function Get-Many([int]$Count, [string]$Word) { return "$Count $Word$(if ($Count -ne 1) { 's' })" }
+function Get-Some([string[]]$List, [int]$Show = 4) {
+    return "$(@($List | Select-Object -First $Show) -join ', ')$(if ($List.Count -gt $Show) { ' and more' })"
+}
 function Write-Head([string]$Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan }
 function Write-Say([string]$Text) { Write-Marked '' $Text }
 

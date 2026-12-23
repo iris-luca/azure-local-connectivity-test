@@ -7,6 +7,8 @@
 #   'CUT A 20.1.2.3'            too long for UDP, whole over TCP
 #   'TURN x | y'                one time x, the next time y
 #   'SOA zone' as the name      this server holds the zone: its value is the holder
+#   'A? name' as the name       holds only for the question for the address, not for the one for the alias
+#   'SLOW 500 x'                x, but only after so many milliseconds
 # Own is the table of one server. What is not in there comes from Public, the internet. '*.zone' stands for everything below.
 $FakeDnsCode = @'
 public class FakeNames : IDisposable {
@@ -15,6 +17,7 @@ public class FakeNames : IDisposable {
     public bool NoWay;           // says no without the aliases that led there
     public bool OneStep;         // gives one alias in an answer, not the whole way
     public bool NoLook;          // does not look up names for others (recursion is off)
+    public bool Mute;            // gives no answer at all
     public string List = "";     // the list of a DNS filter, named in the additions of a no
     public List<string> Seen = new List<string>();
     public readonly int Port;
@@ -38,8 +41,8 @@ public class FakeNames : IDisposable {
     void UdpLoop() {
         while (!stop) {
             try {
-                var from = new IPEndPoint(IPAddress.Any, 0); var ask = udp.Receive(ref from); var said = Reply(ask, false);
-                if (said != null) udp.Send(said, said.Length, from);
+                var from = new IPEndPoint(IPAddress.Any, 0); var ask = udp.Receive(ref from); var to = from;
+                new Thread(() => { try { var said = Reply(ask, false); if (said != null) udp.Send(said, said.Length, to); } catch { } }) { IsBackground = true }.Start();
             } catch (ObjectDisposedException) { return; } catch (SocketException) { }
         }
     }
@@ -64,7 +67,7 @@ public class FakeNames : IDisposable {
         return "NX . a.root-servers.net";
     }
     static void Name(List<byte> b, string name) {
-        if (name != "." && name != "") foreach (var l in name.Split('.')) { b.Add((byte)l.Length); b.AddRange(Encoding.ASCII.GetBytes(l)); }
+        if (name != "." && name != "") foreach (var l in name.Split('.')) { var u = Encoding.UTF8.GetBytes(l); b.Add((byte)u.Length); b.AddRange(u); }
         b.Add(0);
     }
     static void Row(List<byte> b, string name, int type, Action<List<byte>> data) {
@@ -74,8 +77,9 @@ public class FakeNames : IDisposable {
     static void Soa(List<byte> b, string zone, string holder) { Row(b, zone, 6, d => { Name(d, holder); Name(d, "admin.test"); d.AddRange(new byte[20]); }); }
 
     public byte[] Reply(byte[] ask, bool whole) {
+        if (Mute) return null;
         var labels = new List<string>(); int at = 12;
-        while (ask[at] != 0) { labels.Add(Encoding.ASCII.GetString(ask, at + 1, ask[at])); at += ask[at] + 1; }
+        while (ask[at] != 0) { labels.Add(Encoding.UTF8.GetString(ask, at + 1, ask[at])); at += ask[at] + 1; }
         int type = 256 * ask[at + 1] + ask[at + 2]; var asked = string.Join(".", labels); lock (Seen) Seen.Add(asked + " " + type);
         bool plain = (ask[3] & 16) != 0; var rows = new List<byte>(); var says = new List<byte>(); var more = new List<byte>();
         int code = 0, nRows = 0, nSays = 0, nMore = 0; bool cut = false, own = false; var name = asked;
@@ -84,6 +88,8 @@ public class FakeNames : IDisposable {
         }
         else for (int hop = 0; hop < 30; hop++) {
             var to = Find(name); own = own || Own.ContainsKey(name);
+            string only; if (type == 1 && hop == 0 && Own.TryGetValue("A? " + name, out only)) to = only;
+            if (to.StartsWith("SLOW ")) { var p = to.Split(new[] { ' ' }, 3); Thread.Sleep(int.Parse(p[1])); to = p[2]; }
             if (to.StartsWith("TURN ")) { int n; lock (turn) { turn.TryGetValue(name, out n); turn[name] = n + 1; } var p = to.Substring(5).Split('|'); to = p[n % p.Length].Trim(); }
             if (to.StartsWith("SIGNED ")) { if (plain) to = to.Substring(7); else to = "SERVFAIL"; }
             if (to.StartsWith("CUT ")) { to = to.Substring(4); cut = !whole; }

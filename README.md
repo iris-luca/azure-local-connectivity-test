@@ -50,7 +50,7 @@ More options for DNS stand in the next section.
 
 ## When names could not be resolved (DNS)
 
-The validation before the deployment looks up every address of Azure on every node. One name that is missing on one DNS server is enough to stop it, for example `eastus-gas.guestconfiguration.azure.com` or `eastus.dp.kubernetesconfiguration.azure.com`. Test the names alone before you start the validation. It takes less than a minute:
+The validation before the deployment looks up every address of Azure on every node. One name that is missing on one DNS server is enough to stop it, for example `eastus-gas.guestconfiguration.azure.com` or `eastus.dp.kubernetesconfiguration.azure.com`. Test the names alone before you start the validation. It takes about a minute, and longer when a DNS server does not answer:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File C:\AzLocal\Test-AzLocalConnectivity.ps1 -Part 2 -Domain contoso.com
@@ -82,7 +82,7 @@ powershell -ExecutionPolicy Bypass -File Test-AzLocalConnectivity.ps1 -Part 2 -D
 | Add to `-Part 2` | What it does |
 |---|---|
 | `-DnsServer 10.0.0.53,10.0.0.54` | Tests these DNS servers in place of those that are set |
-| `-Fix` | Repairs the DNS settings of this node: dead servers, servers on the wrong network port, old answers in the memory, old lines in the hosts file. It shows every command and asks before each one. `DNS-Undo.ps1` in the folder of the run takes it back |
+| `-Fix` | Repairs the DNS settings of this node: dead servers, servers on the wrong network port, old answers in the memory, old lines in the hosts file. It shows every command and asks before each one. It sets only DNS servers that passed every test, and it changes no DNS server itself. `DNS-Undo.ps1` in the folder of the run takes it back |
 | `-WatchMinutes 60` | Looks up all names twice a minute and shows only what changes. For faults that come and go, and to see when a repair arrives |
 | `-ClusterName contoso-clu1` | Looks for an old DNS entry with the name of the new cluster |
 | `-ExtraName updates.contoso.com` | Looks up names of your own as well |
@@ -159,7 +159,7 @@ A point that ends with "(only a note)" seldom stops the registration. Look at th
 | A private DNS zone hides names | Your DNS holds a zone with the same name as one of Microsoft, often for a private link. What is missing in it does not exist for the node | DNS or Azure team |
 | DNS gives a private address for a public name | A private link is in use. Azure Local does not support it for Azure Arc | DNS or Azure team |
 | A DNS filter leads names nowhere | The address is that of a filter, or an empty one | Team of the DNS filter |
-| A DNS server gives no useful answer for some names | One of its forwarders does not answer, or a filter stops the question | DNS team |
+| A DNS server gives no useful answer | One of its forwarders does not answer, or a filter stops the question | DNS team |
 | DNS does not know names of Microsoft | A DNS filter hides the names, or the server remembers an old answer | DNS team |
 | DNS gives an address only sometimes | Often one of several forwarders does not know the name | DNS team |
 | DNS does not work over TCP | Long answers need TCP port 53 as well | DNS or firewall team |
@@ -242,7 +242,7 @@ The first two lines change your PC, not the node: they start the service for rem
 
 ## For developers
 
-`src/` holds the parts of the script, and `python build.py` puts them together. `tests\Run-Checks.ps1` plays good and bad networks on your own PC (name server, firewall, TLS inspection, proxy, registry) and checks in about 170 cases what the script says about them. It needs no Azure. `-Which dns` runs only the checks of DNS, `-Which net` all others, so two windows can share the work.
+`src/` holds the parts of the script, and `python build.py` puts them together. `tests\Run-Checks.ps1` plays good and bad networks on your own PC (name server, firewall, TLS inspection, proxy, registry) and checks in about 200 cases what the script says about them. It needs no Azure. `-Which net`, `dns`, `run` or `fix` runs one part of them, so four windows can share the work.
 
 ## What is new
 

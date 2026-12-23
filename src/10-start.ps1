@@ -24,8 +24,14 @@ function Invoke-AllParts {
 function Start-Test {
     $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     $script:IsAdmin = $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($Loose) {
+        Write-Marked 'STOP  ' 'A list has a comma between its parts, and no space: -DnsServer 10.0.0.1,10.0.0.2 or -Part 2,5.' Red
+        return 2
+    }
     if ($script:Way -and $script:Way -notmatch '^http://[^/:]+:\d+/?$') {
-        Write-Marked 'STOP  ' "-Proxy must look like http://proxy.contoso.com:8080. Azure Local takes no proxy with https:// and none with a password." Red
+        Write-Marked 'STOP  ' ("-Proxy must look like http://proxy.contoso.com:8080, not: $(Hide-Secret $script:Way). Azure Local takes no proxy with " +
+            'https:// and none with a password. When you gave no proxy: a list such as -DnsServer 10.0.0.1,10.0.0.2 has a comma between ' +
+            'its parts, and no space.') Red
         return 2
     }
     if (-not $Chosen.Count -or @($Chosen | Where-Object { "$_" -notmatch '^[1-8]$' }).Count) {
@@ -43,7 +49,8 @@ function Start-Test {
         return 2
     }
     $script:Place = $place
-    $script:NameRows = @(); $script:NameItems = @(); $script:NameDead = @(); $script:Caught = $false; $Outside.Clear()
+    $script:NameRows = @(); $script:NameItems = @(); $script:NameDead = @(); $script:NameBlind = @(); $script:Caught = $false
+    $Outside.Clear(); $OutShut.Clear()
     try { $null = Start-Transcript -Path (Join-Path $place 'Screen.log') } catch { $null = $_ }
     try {
         Write-Head "Test-AzLocalConnectivity 1.1.0: $env:COMPUTERNAME, region East US"

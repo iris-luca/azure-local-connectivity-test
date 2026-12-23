@@ -15,11 +15,11 @@ jobs:
       - name: The built script fits src/
         run: python build.py --check
   checks:
-    # Four computers at the same time: the checks of DNS and all others, each in Windows PowerShell 5.1 and in PowerShell 7
+    # Eight computers at the same time: each set of checks in Windows PowerShell 5.1 and in PowerShell 7
     strategy:
       fail-fast: false
       matrix:
-        set: [net, dns]
+        set: [net, dns, run, fix]
         shell: [powershell, pwsh]
     runs-on: windows-latest
     timeout-minutes: 15

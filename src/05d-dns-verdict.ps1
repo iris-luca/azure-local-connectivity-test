@@ -9,9 +9,17 @@ function Test-OwnZone($Trail) { return [bool]$Trail.Zone -and $Trail.Holder -not
 
 # Why this server gives no address. Cause is a key of $Causes. Why says it in one sentence that fits one name and many names.
 function Get-NameReason($Trail) {
+    $said = Get-NoReason $Trail
+    if ($Trail.Half) { $said.Why += '. Yet it knows the alias of the name, and the rest of the way' }
+    return $said
+}
+function Get-NoReason($Trail) {
     $hit = { param($Cause, $Why) @{ Cause = $Cause; Why = $Why } }
     switch ($Trail.Code) {
-        'silent' { return (& $hit 'dns-fail' 'the server stays silent for it, although it answers for others. Some DNS filters do this') }
+        'silent' {
+            return (& $hit 'dns-fail' ('the server stays silent for it, although it answers for others. ' +
+                        'One of its forwarders is dead, or a DNS filter drops the question'))
+        }
         'cut' { return (& $hit 'dns-tcp' 'the answer is too long for UDP, and the server does not answer over TCP') }
         'ring' { return (& $hit 'dns-name' 'the aliases lead in a ring') }
         'REFUSED' { return (& $hit 'dns-refuse' 'the server refuses to look it up (REFUSED)') }
@@ -52,6 +60,13 @@ function Get-AddressReason($Trail, $Item) {
 # What the rest of the world gets for a name. Asked over HTTPS first: many networks let only their own DNS servers use port 53.
 # Names of your domain and names from -ExtraName are never asked outside.
 $PublicDns = '1.1.1.1', '8.8.8.8'
+# Can this be an answer of public DNS? Over port 53 a device on the way can answer in its place: then a no names no zone, or a zone
+# that nobody outside holds, and an address belongs to a filter or to a private network.
+function Test-OutsideAnswer($Trail, [bool]$Web) {
+    if ($Trail.Good) { return -not @($Trail.Ips | Where-Object { Test-OddIp $_ }).Count }
+    if ($Trail.Code -notin 'NXDOMAIN', 'EMPTY') { return $false }
+    return $Web -or ([bool]$Trail.Zone -and -not (Test-OwnZone $Trail))
+}
 function Find-Outside([string[]]$Names) {
     $todo = @($Names | Where-Object { $_ -and -not $Outside.ContainsKey($_) } | Select-Object -Unique | Select-Object -First 40)
     if ($NoPublicDns -or -not $todo.Count) { return }
@@ -59,24 +74,30 @@ function Find-Outside([string[]]$Names) {
         # Over port 53 a device on the way can answer in place of the public server. Then its answer proves nothing.
         if (-not $web -and $script:Caught) { return }
         foreach ($ip in $PublicDns) {
+            if ($OutShut["$web $ip"]) { continue }
             # One question first: when this way is shut, forty of them would only wait.
             $first = @(@{ Name = 'microsoft.com'; Type = 'A' })
-            $said = if ($web) { Send-DnsWeb $ip $first } else { Send-DnsAsk $ip $first $DnsWait[0..1] }
-            if (@($said)[0].State -ne 'answer') { continue }
+            $said = if ($web) { Send-DnsWeb $ip $first 4 } else { Send-DnsAsk $ip $first $DnsWait[0] }
+            if (@($said)[0].State -ne 'answer') { $OutShut["$web $ip"] = $true; continue }
             $got = Get-DnsTrail $ip $todo $DnsWait[0..1] -Web:$web
-            foreach ($t in @($got | Where-Object { $_.Good -or $_.Code -in 'NXDOMAIN', 'EMPTY' })) { $Outside[$t.Name] = $t }
+            foreach ($t in @($got | Where-Object { Test-OutsideAnswer $_ $web })) { $Outside[$t.Name] = $t }
             $todo = @($todo | Where-Object { -not $Outside.ContainsKey($_) })
             if (-not $todo.Count) { return }
         }
     }
 }
 
+# Is a fault of this name only a note? With a proxy or an Arc gateway the node does not look the name up itself.
+function Test-SoftItem($Item) { return [bool]$script:Way -or ([bool]$ArcGateway -and $Item.Gateway) -or $Item.Need -eq 'seen' }
+
 # The verdict for one name on one server. It stays OK, or it gets a state, a cause and a reason.
 function Set-NameResult($Row) {
     $t = $Row.Trail
     $there = $Outside[$Row.Name]
-    $soft = [bool]$script:Way -or ($ArcGateway -and $Row.Item.Gateway) -or $Row.Item.Need -eq 'seen'
-    if ($t.Good) { $said = Get-AddressReason $t $Row.Item }
+    if ($t.Good) {
+        $said = Get-AddressReason $t $Row.Item
+        if ($said -and $Row.Bad -lt $Row.Tries) { $said.Why = "in $($Row.Bad) of $($Row.Tries) tries, $($said.Why)" }
+    }
     elseif ($there -and -not $there.Good) {
         $said = @{ Cause = 'dns-gone'; Why = 'public DNS does not know this name either'; Soft = $true }
         if ($Row.Item.Own) { $said.Why += '. It is not made yet, or it is written wrong' }
@@ -84,11 +105,11 @@ function Set-NameResult($Row) {
     else {
         $said = Get-NameReason $t
         if ($Row.Bad -lt $Row.Tries) {
-            $said = @{ Cause = 'dns-flap'; Why = "$($Row.Bad) of $($Row.Tries) tries gave no address: $($said.Why)"; Soft = ($Row.Bad -eq 1) }
+            $said = @{ Cause = 'dns-flap'; Why = "$($Row.Bad) of $($Row.Tries) tries gave no right address: $($said.Why)"; Soft = ($Row.Bad -eq 1) }
         }
     }
     if (-not $said) { return }
-    $Row.State = if ($soft -or $said.Soft) { 'NOTE' } else { 'FAIL' }
+    $Row.State = if ($said.Soft -or (Test-SoftItem $Row.Item)) { 'NOTE' } else { 'FAIL' }
     $Row.Cause = $said.Cause
     $Row.Why = $said.Why
 }

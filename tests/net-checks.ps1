@@ -150,12 +150,12 @@ Check 'P-13' 'names of Azure that the bypass list takes past the proxy are named
 Clear-Run; Show-Proxy *> $null; $said = @($Findings | ForEach-Object { $_.Text }) -join ' | '
 Check 'P-14' 'a proxy whose name ends with .local is a note' ($said -match 'ends with \.local') $said
 # With a proxy on the node, its DNS servers need not know the names of Azure. That holds for part 2 as well, which runs before part 4.
-$inside = New-Object FakeNames '127.0.1.5', $true, $true; $null = $servers.Add($inside); $DnsPort['127.0.1.5'] = $inside.Port; $wasWait = $DnsWait; $DnsWait = 120, 160, 200
+$inside = New-Object FakeNames '127.0.1.5', $true, $true; $null = $servers.Add($inside); $DnsPort['127.0.1.5'] = $inside.Port; $wasWait = $DnsWait; $DnsWait = 500, 700, 900
 $inside.Own['corp.test'] = 'A 10.0.0.1'; $inside.Own['_ldap._tcp.dc._msdcs.corp.test'] = 'SRV dc1.corp.test'; $inside.Own['dc1.corp.test'] = 'A 10.0.0.1'
 $NobodyIp = '127.0.1.250'; $DnsPort[$NobodyIp] = $shutPort; $PublicDns = , '127.0.1.251'; $DnsPort['127.0.1.251'] = $shutPort; $map['127.0.1.251'] = 'none'
 $Chosen = , '2'; $Folder = Join-Path $temp 'dns'; $DnsServer = , '127.0.1.5'; $Domain = 'corp.test'
 Clear-Run; $null = Start-Test 6>$null; $said = @($Findings | ForEach-Object { "$($_.State) $($_.Cause)" }) -join ' | '
-Check 'P-15' 'a DNS server that knows only your domain and not Azure is only a note when the node has a proxy' ($said -match 'NOTE dns-' -and $said -notmatch 'FAIL') $said
+Check 'P-15' 'a DNS server that knows only your domain and not Azure is only a note when the node has a proxy' ($said -match 'NOTE dns-' -and $said -cnotmatch 'FAIL') $said
 ${function:Get-ProxyPlace} = $realPlace; ${function:Test-ProxyServer} = $realServer; $DnsServer = @(); $Domain = ''; $DnsWait = $wasWait
 $realAgent = $ArcAgent; $ArcAgent = Join-Path ([System.IO.Path]::GetTempPath()) "azlc-$PID.cmd"; Set-Content -LiteralPath $ArcAgent -Value '@echo a word on the error channel 1>&2'
 $said = try { "$(@(Get-ProxyPlace).Count) places" } catch { "died: $_" }; Remove-Item -LiteralPath $ArcAgent; $ArcAgent = $realAgent

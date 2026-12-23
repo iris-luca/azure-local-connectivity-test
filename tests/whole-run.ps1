@@ -51,13 +51,16 @@ $said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 4,1 -Folder 
 Check 'W-11' 'two parts, started with -File' ($LASTEXITCODE -in 0, 1 -and @([regex]::Matches($said, '== PART')).Count -eq 2 -and $said -match 'PART 1 of 8[\s\S]*PART 4 of 8') "$LASTEXITCODE $said"
 $said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 9 -Folder $out 2>&1 | Out-String
 Check 'W-12' 'a part that does not exist: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +-Part takes numbers') "$LASTEXITCODE $said"
-$said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -Proxy proxy.contoso.com -Folder $out 2>&1 | Out-String
-Check 'W-13' 'a proxy in a wrong form: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +-Proxy must look like') "$LASTEXITCODE $said"
+$said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -Proxy http://me:my-secret@proxy.contoso.com:8080 -Folder $out 2>&1 | Out-String
+Check 'W-13' 'a proxy in a wrong form: one clear line and the end number 2, and its password is not shown' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +-Proxy must look like' -and $said -match 'not:\s+proxy\.contoso\.com:8080|not:\s+http://proxy\.contoso\.com:8080' -and $said -notmatch 'my-secret') "$LASTEXITCODE $said"
 $file = Join-Path $temp 'a-file'; Set-Content -LiteralPath $file -Value 'x'
 $said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -Folder "$file\sub" 2>&1 | Out-String
 Check 'W-14' 'a folder that cannot be made: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +The folder for the report') "$LASTEXITCODE $said"
 $said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -DnsServers 10.0.0.1 -Folder $out 2>&1 | Out-String
 Check 'W-16' 'a parameter that does not exist: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +This script has no parameter -DnsServers') "$LASTEXITCODE $said"
+$said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 2 -DnsServer '10.0.0.1,' '10.0.0.2' -Folder $out 2>&1 | Out-String; $first = $LASTEXITCODE
+$more = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 2 -DnsServer '10.0.0.1' '10.0.0.2' -Folder $out 2>&1 | Out-String
+Check 'W-18' 'a list with a space in it: one clear line and the end number 2' ($first -eq 2 -and $LASTEXITCODE -eq 2 -and $said -match 'STOP +A list has a comma between its parts, and no space' -and ($more -replace '\s+', ' ') -match 'not: 10\.0\.0\.2\..*has a comma between its parts, and no space') "$first $said $LASTEXITCODE $more"
 foreach ($i in 0..3) { $null = New-Item -ItemType Directory -Path (Join-Path $out "$env:COMPUTERNAME-$([DateTime]::Now.AddSeconds($i).ToString('yyyyMMdd-HHmmss'))") -Force }
 $Chosen = , 1; $null = Start-Test 6>$null
 Check 'W-17' 'two runs in the same second write into two folders' (Test-Path -Path (Join-Path $out "*-$PID\Connectivity-Report.html")) "$(@(Get-ChildItem $out).Name)"

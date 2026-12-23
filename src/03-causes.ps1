@@ -35,8 +35,8 @@ $Causes = [ordered]@{
     'dns-sink'     = @{ Title = 'A DNS filter leads names nowhere'; Who = 'The team for the DNS filter or the firewall'
         Means = 'The DNS server gives the address of a filter, or one that leads nowhere, in place of the right one.'
         Do = 'Let these names through in the filter, and the domains behind them too. They stand in part 2 of DNS-Names.txt.' }
-    'dns-fail'     = @{ Title = 'A DNS server gives no useful answer for some names'; Who = 'The team for DNS'
-        Means = 'The server works, but it cannot find out these names. One of its forwarders does not answer, or a filter stops the question.'
+    'dns-fail'     = @{ Title = 'A DNS server gives no useful answer'; Who = 'The team for DNS'
+        Means = 'The server works, but it cannot find out names. One of its forwarders does not answer, or a filter stops the question.'
         Do = 'Send DNS-To-Ask-For.txt to this team. It holds the commands that show which forwarder fails.' }
     'dns-tcp'      = @{ Title = 'DNS does not work over TCP'; Who = 'The team for DNS or the firewall'
         Means = 'Most answers fit into UDP. A long one needs TCP as well, and that is blocked.'
@@ -54,7 +54,7 @@ $Causes = [ordered]@{
         Do = 'Look for a DNS proxy, a DNS filter or "transparent DNS" in the firewall, and let the questions of this node through.' }
     'dns-client'   = @{ Title = 'Windows on this node finds other answers than its DNS servers give'; Who = 'You'
         Means = 'Before Windows asks a DNS server, it looks into its own memory, into the hosts file and into its rules (NRPT).'
-        Do = 'Run Clear-DnsClientCache and test again, or use -Fix. If it stays, look at Get-DnsClientNrptPolicy -Effective.' }
+        Do = 'Run Clear-DnsClientCache and test again, or use -Fix. If it stays, look into the hosts file and at Get-DnsClientNrptPolicy -Effective.' }
     'dns-domain'   = @{ Title = 'DNS does not know your own domain'; Who = 'The team for DNS'
         Means = 'The check before the deployment asks every DNS server for your domain, and the nodes must find the domain controllers. One ' +
             'server that does not know it is enough to stop the deployment.'
