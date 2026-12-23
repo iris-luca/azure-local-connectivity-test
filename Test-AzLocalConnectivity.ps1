@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-  Test-AzLocalConnectivity.ps1                                                   version 1.0.0, 22 December 2026
+  Test-AzLocalConnectivity.ps1                                                   version 1.1.0, 23 December 2026
 
   WHAT IT IS FOR
   A node of Azure Local cannot be registered with Azure Arc, or its deployment stops, and the message says that a
@@ -8,14 +8,16 @@
   at which step it fails, what that means and who can solve it. It also writes the list of rules for the network team.
 
   IT CHANGES NOTHING. It installs nothing, sets nothing and sends nothing to us. It writes one folder with its report.
+  Only when you start it with -Fix, it can change the DNS settings of this node. Then it asks before each change.
 
   HOW TO START (on the node, in PowerShell as Administrator)
       powershell -ExecutionPolicy Bypass -File C:\AzLocal\Test-AzLocalConnectivity.ps1
-  It takes one to three minutes. After a repair, start it again in the same way.
+  It takes one to three minutes. After a repair, start it again in the same way. Run it on EVERY node: one node with another
+  DNS server is enough to stop the validation of the cluster.
 
   THE PARTS. Without -Part, all of them run.
       1  This node          network ports, address, gateway, the firewall of Windows, the hosts file
-      2  Names              does every DNS server of this node answer, and are the answers right?
+      2  Names (DNS)        about 90 names on every DNS server: which one fails, at which place of its way, and why?
       3  Clock              a wrong clock breaks every sign-in
       4  Proxy and TLS      is a proxy set, everywhere the same, and does it answer? Is TLS 1.2 on?
       5  Azure              about 75 addresses: name, port, proxy, encryption, certificate, answer
@@ -24,11 +26,22 @@
       8  Azure Arc          what the registration itself wrote on this node, and the check of the Arc agent
   One part alone:     ... -Part 5            Two parts:     ... -Part 2,5
 
+  WHEN NAMES FAIL (DNS). Part 2 writes three files: DNS-Names.txt is the whole list of what must be looked up, DNS-Names.csv
+  holds the answer of every DNS server, and DNS-To-Ask-For.txt is a text for your DNS team, with the reason and the repair.
+      -Part 2                                      only this test: about one minute
+      -Part 2 -DnsServer 10.0.0.1,10.0.0.2         test these DNS servers, from any Windows PC, or on the DNS server itself
+      -Part 2 -WatchMinutes 60                     look up all names twice a minute, and show only what changes
+      -Part 2 -Fix                                 repair the DNS settings of this node; it asks before each change
+      -ClusterName <name>                          the name of the new cluster: is there an old DNS entry in the way?
+      -ExtraName updates.contoso.com               look up names of your own as well
+      -NoPublicDns                                 do not compare with public DNS. Without this, 1.1.1.1 and 8.8.8.8 are asked,
+                                                   only for names of Azure that fail, never for your domain
+
   IF YOU USE ONE OF THESE, NAME IT
       -Proxy http://proxy.contoso.com:8080         test through this proxy, also when it is not set on the node yet
       -ArcGateway https://<id>.gw.arc.azure.com    you register through an Azure Arc gateway
       -KeyVault <name>  -WitnessStorage <name>     the key vault and the storage account of your deployment
-      -Domain contoso.com                          test the domain controllers too
+      -Domain contoso.com                          test the domain too: its DNS entries and its domain controllers
       -OtherNode 10.0.0.11,10.0.0.12               test the way to other nodes too
 #>
 param(
@@ -39,6 +52,12 @@ param(
     [string]$WitnessStorage = '',                  # the name, such as contosowitness
     [string]$Domain = '',                          # such as contoso.com; empty = the domain of this node, when it has one
     [string[]]$OtherNode = @(),                    # names or addresses of other nodes
+    [string[]]$DnsServer = @(),                    # addresses of DNS servers; empty = those that are set on this computer
+    [string]$ClusterName = '',                     # the name that the new cluster gets
+    [string[]]$ExtraName = @(),                    # more names to look up, such as updates.contoso.com
+    [ValidateRange(0, 1440)][int]$WatchMinutes = 0,  # part 2 goes on for so many minutes and shows what changes
+    [switch]$Fix,                                  # part 2 repairs the DNS settings of this node; it asks before each change
+    [switch]$NoPublicDns,                          # part 2 does not compare with public DNS
     [string]$Folder = 'C:\AzLocal\Connectivity',   # every run writes a folder of its own in here
     [ValidateRange(3, 60)][int]$TimeoutSeconds = 10  # how long one step may take before it counts as failed
 )
@@ -54,9 +73,16 @@ if ("$($ExecutionContext.SessionState.LanguageMode)" -ne 'FullLanguage') {
 }
 $ErrorActionPreference = 'Stop'
 $Quiet = @{ ErrorAction = 'SilentlyContinue' }     # for reads that may find nothing
-# Started with "powershell -File", a list such as 2,5 arrives as one text. So every list is taken apart here.
+$Unknown = "$(@($args)[0])"                        # a parameter that this script does not have: PowerShell itself says nothing
+# Started with "powershell -File", a list such as 2,5 arrives as one text. So every list is taken apart here. With a space after the
+# comma, the rest of the list lands in another parameter: the comma at the end of a part gives that away.
+$Loose = @(@($Part) + $OtherNode + $DnsServer + $ExtraName + $Proxy | Where-Object { "$_" -match '^\s*,|,\s*$' }).Count
 $OtherNode = @($OtherNode -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $Chosen = @($Part -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Sort-Object -Unique)
+$DnsServer = @($DnsServer -split '[,; ]+' | Where-Object { $_ } | Select-Object -Unique)
+$ExtraName = @($ExtraName -split '[,; ]+' | Where-Object { $_ } | ForEach-Object { ($_ -replace '^\w+://' -split '[/:]')[0].TrimEnd('.').ToLowerInvariant() })
+$ClusterName = ($ClusterName.Trim() -split '\.')[0]
+$Domain = $Domain.Trim().Trim('.')
 $KeyVault = ($KeyVault -replace '^https?://' -split '[./]')[0]              # the whole address is fine too
 $WitnessStorage = ($WitnessStorage -replace '^https?://' -split '[./]')[0]
 $Region = 'eastus'
@@ -81,6 +107,10 @@ function Write-Marked([string]$Mark, [string]$Text, [string]$Color) {
         $Mark = ' ' * $Mark.Length
     }
     Write-Host "  $Mark$Text" @look
+}
+function Get-Many([int]$Count, [string]$Word) { return "$Count $Word$(if ($Count -ne 1) { 's' })" }
+function Get-Some([string[]]$List, [int]$Show = 4) {
+    return "$(@($List | Select-Object -First $Show) -join ', ')$(if ($List.Count -gt $Show) { ' and more' })"
 }
 function Write-Head([string]$Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan }
 function Write-Say([string]$Text) { Write-Marked '' $Text }
@@ -475,17 +505,60 @@ $Causes = [ordered]@{
     'node-hosts'   = @{ Title = 'The hosts file of this node changes names'; Who = 'You'
         Means = 'An entry in the hosts file wins over DNS. An old address there leads to the wrong place.'
         Do = 'Take the lines out of C:\Windows\System32\drivers\etc\hosts.' }
+    'dns-set'      = @{ Title = 'The DNS settings of this node are not right'; Who = 'You'
+        Means = 'Every node needs the same DNS servers, on the network port with the gateway. Each of them must know your domain and the internet.'
+        Do = 'Put them right before the deployment. Microsoft does not support a change of the DNS servers after it. -Fix helps on this node.' }
     'dns-dead'     = @{ Title = 'A DNS server does not answer'; Who = 'The team for DNS or the firewall'
         Means = 'The registration wants an answer from every DNS server that is set on the node. One silent server is enough to stop it.'
-        Do = 'Allow port 53 (UDP and TCP) from this node to the DNS server, or take the dead server out of the settings of the network port.' }
+        Do = 'Allow port 53 (UDP and TCP) to this server, or take the dead server out: of the settings of the network port, or, on a DNS server, ' +
+            'of its forwarders.' }
+    'dns-refuse'   = @{ Title = 'A DNS server does not look up names of the internet for this node'; Who = 'The team for DNS'
+        Means = 'It answers only for its own zones, or only for certain computers.'
+        Do = 'Let this node ask it for every name (recursion), and give the server forwarders. The commands are in DNS-To-Ask-For.txt.' }
+    'dns-zone'     = @{ Title = 'A private DNS zone hides names'; Who = 'The team for DNS or Azure'
+        Means = 'Your DNS holds a zone of its own for these names, and they are missing in it. So it says "no such name" and does not ask the ' +
+            'internet. Such a zone is often made for a private link. Azure Local does not support a private link for Azure Arc.'
+        Do = 'Best: DNS servers without private zones for Azure Arc for the nodes. Decide this before the deployment, because they cannot be ' +
+            'changed after it. DNS-To-Ask-For.txt names the zone, who holds it, and the other ways to repair it.' }
+    'dns-private'  = @{ Title = 'DNS gives a private address for a public name'; Who = 'The team for DNS or Azure'
+        Means = 'A private endpoint is in use for this name. Azure Local does not support an Azure Arc private link scope: the names of ' +
+            'Azure Arc must have public addresses.'
+        Do = 'Take the private DNS zones for Azure Arc away for this node: privatelink.his.arc.azure.com, ' +
+            'privatelink.guestconfiguration.azure.com, privatelink.dp.kubernetesconfiguration.azure.com.' }
+    'dns-sink'     = @{ Title = 'A DNS filter leads names nowhere'; Who = 'The team for the DNS filter or the firewall'
+        Means = 'The DNS server gives the address of a filter, or one that leads nowhere, in place of the right one.'
+        Do = 'Let these names through in the filter, and the domains behind them too. They stand in part 2 of DNS-Names.txt.' }
+    'dns-fail'     = @{ Title = 'A DNS server gives no useful answer'; Who = 'The team for DNS'
+        Means = 'The server works, but it cannot find out names. One of its forwarders does not answer, or a filter stops the question.'
+        Do = 'Send DNS-To-Ask-For.txt to this team. It holds the commands that show which forwarder fails.' }
+    'dns-tcp'      = @{ Title = 'DNS does not work over TCP'; Who = 'The team for DNS or the firewall'
+        Means = 'Most answers fit into UDP. A long one needs TCP as well, and that is blocked.'
+        Do = 'Allow port 53 over TCP too, from this node to its DNS servers.' }
     'dns-name'     = @{ Title = 'DNS does not know names of Microsoft'; Who = 'The team for DNS'
-        Means = 'The DNS server answers, but not with an address. It does not forward to the internet, or a DNS filter hides the name.'
-        Do = 'Let the DNS servers resolve these names. After the change, run Clear-DnsClientCache on this node and test again.' }
-    'dns-private'  = @{ Title = 'DNS gives a private or an empty address for a public name'; Who = 'The team for DNS or Azure'
-        Means = 'Either a DNS filter leads the name nowhere, or a private endpoint is in use. Azure Local does not support an ' +
-            'Azure Arc private link scope: the names of Azure Arc must have public addresses.'
-        Do = 'Take the private DNS zones for Azure Arc away for this node (privatelink.his.arc.azure.com, ' +
-            'privatelink.guestconfiguration.azure.com, privatelink.dp.kubernetesconfiguration.azure.com), or the names out of the DNS filter.' }
+        Means = 'The DNS server answers, but not with an address. A DNS filter hides the name, or the server remembers an old answer.'
+        Do = 'Let the DNS servers look up these names. Where it breaks stands in DNS-To-Ask-For.txt: part 2 of this script writes it.' }
+    'dns-flap'     = @{ Title = 'DNS gives an address only sometimes'; Who = 'The team for DNS'
+        Means = 'The same question to the same server brings an address one time and none the next time. Often the server has several ' +
+            'forwarders, and one of them does not know the name.'
+        Do = 'Test every forwarder alone: the commands are in DNS-To-Ask-For.txt. -Part 2 -WatchMinutes 30 shows how often it happens.' }
+    'dns-caught'   = @{ Title = 'Another device answers the DNS questions'; Who = 'The team for the firewall'
+        Means = 'The questions of this node may never reach its DNS servers: a device on the way answers them. A repair on the DNS server ' +
+            'then has no effect here.'
+        Do = 'Look for a DNS proxy, a DNS filter or "transparent DNS" in the firewall, and let the questions of this node through.' }
+    'dns-client'   = @{ Title = 'Windows on this node finds other answers than its DNS servers give'; Who = 'You'
+        Means = 'Before Windows asks a DNS server, it looks into its own memory, into the hosts file and into its rules (NRPT).'
+        Do = 'Run Clear-DnsClientCache and test again, or use -Fix. If it stays, look into the hosts file and at Get-DnsClientNrptPolicy -Effective.' }
+    'dns-domain'   = @{ Title = 'DNS does not know your own domain'; Who = 'The team for DNS'
+        Means = 'The check before the deployment asks every DNS server for your domain, and the nodes must find the domain controllers. One ' +
+            'server that does not know it is enough to stop the deployment.'
+        Do = 'Use only DNS servers that know your domain, or forward the domain from the others to a server that knows it.' }
+    'dns-own'      = @{ Title = 'An old DNS entry for a node or the cluster is in the way'; Who = 'The team for DNS'
+        Means = 'The deployment writes the entries for the cluster itself. It cannot write over an entry that somebody else made.'
+        Do = 'Take the old entry (A) out of the zone of your domain, or let it show the right address.' }
+    'dns-gone'     = @{ Title = 'A name does not exist, in public DNS neither'; Who = 'You'
+        Means = 'Nobody knows this name now. When it is a key vault or a storage account of your own, it is not made yet, or its name is ' +
+            'written wrong. When it is a name of Microsoft, Microsoft has taken it away, and that is no fault of yours.'
+        Do = 'Check the name that you gave to the script. For a name of Microsoft there is nothing to do.' }
     'clock'        = @{ Title = 'The clock of this node is wrong'; Who = 'You'
         Means = 'Sign-ins and certificates hold for a certain time. With a wrong clock, Azure and the domain refuse them.'
         Do = 'Set a time server that this node reaches: w32tm /config /manualpeerlist:"<server>,0x8" ' +
@@ -584,8 +657,12 @@ function Get-ShortName([string]$Subject) {
 # What came back for one address, as state, cause and text.
 function Get-Verdict($Address, $Probe) {
     $hit = { param($State, $Cause, $Text) @{ State = $State; Cause = $Cause; Text = $Text } }
+    # Behind the address of a DNS filter, whoever answers is not Microsoft.
+    if (-not $Probe.Proxy -and $Probe.Ips.Count -and -not @($Probe.Ips | Where-Object { $_ -notmatch $FilterIp }).Count) {
+        return (& $hit 'FAIL' 'dns-sink' "DNS gives the address $($Probe.Ips[0]). It belongs to a filter, or it leads nowhere")
+    }
     switch ($Probe.Step) {
-        'name' { return (Get-NameVerdict $Probe $hit) }
+        'name' { return (Get-NameVerdict $Address $Probe $hit) }
         'port' { return (Get-PortVerdict $Probe $hit) }
         'proxy' { return (Get-ProxyVerdict $Probe $hit) }
         'tls' { return (Get-TlsVerdict $Probe $hit) }
@@ -610,9 +687,17 @@ function Get-Verdict($Address, $Probe) {
     if ($Probe.Step -eq 'answer') { return (& $hit 'FAIL' 'no-answer' "connected, but no answer: $($Probe.Error)") }
     return (Get-AnswerVerdict $Address $Probe $hit)
 }
-function Get-NameVerdict($Probe, $hit) {
+# Part 2 has asked every DNS server itself, so it knows the reason. Without part 2, only the fact is known.
+function Get-NameVerdict($Address, $Probe, $hit) {
     if ($Probe.Proxy) { return (& $hit 'FAIL' 'proxy-down' "the name of the proxy is not known: $($Probe.Error)") }
-    if ($Probe.Code -eq 'TimedOut' -or $Probe.Code -eq 'TryAgain') { return (& $hit 'FAIL' 'dns-dead' 'DNS gave no answer') }
+    $rows = @($NameRows | Where-Object { $_.Name -eq $Address.Name })
+    $bad = @($rows | Where-Object { $_.State -ne 'OK' } | Sort-Object State)[0]
+    if ($bad.Cause -eq 'dns-gone') { return (& $hit 'NOTE' 'dns-gone' $bad.Why) }
+    if ($bad) { return (& $hit 'FAIL' $bad.Cause "no address. DNS server $($bad.Server): $($bad.Why)") }
+    # Such a server is there, so nobody is to look for a closed port 53.
+    if (-not $rows.Count -and $NameBlind.Count) { return (& $hit 'FAIL' 'dns-fail' "no address. DNS server $($NameBlind[0]) finds out no name of Azure") }
+    if ($Probe.Code -in 'TimedOut', 'TryAgain') { return (& $hit 'FAIL' 'dns-dead' 'DNS gave no answer') }
+    if ($rows.Count) { return (& $hit 'FAIL' 'dns-client' 'the DNS servers know this name, but Windows on this node does not find it') }
     return (& $hit 'FAIL' 'dns-name' 'DNS does not know this name')
 }
 function Get-PortVerdict($Probe, $hit) {
@@ -746,75 +831,1344 @@ function Test-OwnWall {
     if (-not $shut.Count -and -not $rules.Count) { Add-Ok 'The firewall of Windows blocks nothing that goes out.' }
 }
 
-# The hosts file wins over DNS. An old entry for a name of Microsoft leads to a wrong server.
+# The hosts file wins over DNS. An old entry for a name of Microsoft leads to a wrong server. What counts is the domain at the end of
+# a name: a server of your own can be called windows-fs01, and a comment can say anything. Theirs = the names of Microsoft in a line.
+$HostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+function Get-HostsLine {
+    $no = 0
+    foreach ($line in @(Get-Content -LiteralPath $HostsFile @Quiet)) {
+        $no++
+        $names = @(($line -replace '#.*').Trim() -split '\s+' | Where-Object { $_ } | Select-Object -Skip 1)
+        if (-not $names.Count) { continue }
+        $theirs = @($names | Where-Object { $_ -like '*.*' -and (@($_.TrimEnd('.').Split('.') | Select-Object -Last 2) -join '.') -in $NameDomains })
+        [pscustomobject]@{ No = $no; Text = $line.Trim(); Names = $names; Theirs = $theirs }
+    }
+}
 function Test-HostsFile {
-    $file = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
-    $lines = @(Get-Content $file @Quiet | ForEach-Object { ($_ -replace '#.*', '').Trim() } | Where-Object { $_ })
-    $bad = @($lines | Where-Object { $_ -match 'microsoft|azure|windows|digicert|globalsign|msft|visualstudio' })
-    if ($bad.Count) { Add-Fail "The hosts file has $($bad.Count) entries for names of Microsoft: $(@($bad | Select-Object -First 3) -join '; ')" 'node-hosts' }
-    elseif ($lines.Count) { Add-Note "The hosts file has $($lines.Count) entries, none for a name of Microsoft." }
+    $lines = @(Get-HostsLine)
+    $bad = @($lines | Where-Object { $_.Theirs.Count })
+    if ($bad.Count) {
+        $some = @($bad | Select-Object -First 3 | ForEach-Object { "line $($_.No): $($_.Text)" }) -join '; '
+        Add-Fail "The hosts file has $(Get-Many $bad.Count 'line') with names of Microsoft: $some" 'node-hosts'
+    }
+    elseif ($lines.Count) { Add-Note "The hosts file has $(Get-Many $lines.Count 'line') with names, none of them a name of Microsoft." }
     else { Add-Ok 'The hosts file is empty.' }
 }
 #endregion
 
-#region PART 2: NAMES (DNS) ===========================================================================================
-# Purpose: every DNS server that is set on the node must answer, and give public addresses for the names of Azure. The
-# registration checks every server, also the second and the third one that nobody notices in daily work.
-$DnsNames = 'login.microsoftonline.com', 'management.azure.com', 'gbl.his.arc.azure.com', 'eastus-gas.guestconfiguration.azure.com',
-    'hciarcvmscontainerregistry.azurecr.io'
-function Invoke-Part2 {
-    $up = @(Get-NetAdapter @Quiet | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { $_.ifIndex })
-    $servers = @(Get-DnsClientServerAddress -AddressFamily IPv4 @Quiet | Where-Object { -not $up.Count -or $_.InterfaceIndex -in $up } |
-            ForEach-Object { $_.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique)
-    if (-not $servers.Count) { Add-Fail 'No DNS server is set on this node.' 'dns-dead'; return }
-    if ($script:Way) { Write-Say 'With a proxy, the proxy looks up the names of Azure. The DNS servers matter for the proxy and for your domain.' }
-    foreach ($server in $servers) { Test-DnsServer $server }
-    if (-not $script:Way) { Test-ArcNames }
+#region ASKING A DNS SERVER ===========================================================================================
+# A small DNS client of its own. Windows shows only the end of an answer. This one also shows at which name of a chain the
+# answer breaks, which zone said no, and who holds that zone: that is what the DNS team needs to know. It asks as Windows
+# does: over UDP, and over TCP when an answer is too long for UDP. It only asks, and it uses no memory of Windows.
+$DnsType = @{ A = 1; CNAME = 5; SOA = 6; SRV = 33 }
+$DnsCode = @{ 0 = 'NOERROR'; 1 = 'FORMERR'; 2 = 'SERVFAIL'; 3 = 'NXDOMAIN'; 4 = 'NOTIMP'; 5 = 'REFUSED' }
+$KnownAsk = @{ Name = '127.in-addr.arpa'; Type = 'SOA' }   # every DNS server knows this by itself, also when it finds out nothing else
+$DnsWait = 2000, 3000, 5000                   # how long to wait for an answer: the first time, the second, the third
+$DnsMute = 'silent', 'closed', 'noway'        # the states of a server that says nothing at all
+$DnsPort = @{}                                # the checks of this script let a server listen on another port than 53
+function Get-DnsPort([string]$Server) { if ($DnsPort[$Server]) { return $DnsPort[$Server] }; return 53 }
+
+# A question as the bytes that go over the network. Unchecked = the server shall not check signatures (DNSSEC).
+function New-DnsAsk($Ask, [int]$Id) {
+    $bytes = New-Object System.Collections.Generic.List[byte]
+    foreach ($x in ($Id -shr 8), ($Id -band 255), 1, $(if ($Ask.Unchecked) { 16 } else { 0 }), 0, 1, 0, 0, 0, 0, 0, 0) { $bytes.Add([byte]$x) }
+    foreach ($label in $Ask.Name.TrimEnd('.').Split('.')) {
+        $text = [System.Text.Encoding]::UTF8.GetBytes($label)
+        $bytes.Add([byte]$text.Length)
+        $bytes.AddRange($text)
+    }
+    foreach ($x in 0, 0, $DnsType[$Ask.Type], 0, 1) { $bytes.Add([byte]$x) }
+    return , $bytes.ToArray()
 }
 
-# Asks one server for five names of Azure.
-function Test-DnsServer([string]$Server) {
+# One name out of an answer. A name can point to an earlier place in the same answer; a ring of such pointers is an error. So is a
+# name that is too long, or one with other characters than letters, digits, - and _: these texts go into commands that somebody
+# copies. Loose = the name is only shown, so every such character turns into a question mark.
+function Read-DnsName([byte[]]$Data, [int]$At, [switch]$Loose) {
+    $labels = @()
+    $next = -1
+    $jumps = 0
+    $size = 0
+    while ($true) {
+        if ($At -ge $Data.Length) { throw 'the answer is cut' }
+        $n = [int]$Data[$At]
+        if ($n -eq 0) { $At++; break }
+        if ($n -ge 192) {
+            if ($next -lt 0) { $next = $At + 2 }
+            $At = 256 * ($n - 192) + $Data[$At + 1]
+            $jumps++
+            if ($jumps -gt 40) { throw 'the names of the answer run in a ring' }
+            continue
+        }
+        $size += $n + 1
+        if ($n -gt 63 -or $size -gt 254 -or $At + $n -ge $Data.Length) { throw 'the answer holds a name that is too long' }
+        $label = [System.Text.Encoding]::UTF8.GetString($Data, $At + 1, $n)
+        $plain = $label -replace '[^\p{L}\p{N}_-]', '?'
+        if (-not $Loose -and $plain -ne $label) { throw 'the answer holds a name with characters that no name has' }
+        $labels += $plain
+        $At += $n + 1
+    }
+    return @{ Name = ($labels -join '.').ToLowerInvariant(); Next = $(if ($next -ge 0) { $next } else { $At }) }
+}
+
+# One row of an answer: a name, its kind, how many seconds it may be remembered, and its value as text.
+function Read-DnsRow([byte[]]$Data, [int]$At) {
+    $n = Read-DnsName $Data $At
+    $At = $n.Next
+    if ($At + 10 -gt $Data.Length) { throw 'the answer is cut' }
+    $type = 256 * $Data[$At] + $Data[$At + 1]
+    $ttl = [long]16777216 * $Data[$At + 4] + 65536 * $Data[$At + 5] + 256 * $Data[$At + 6] + $Data[$At + 7]
+    $size = 256 * $Data[$At + 8] + $Data[$At + 9]
+    $At += 10
+    if ($At + $size -gt $Data.Length) { throw 'the answer is cut' }
+    $value = switch ($type) {
+        1 { if ($size -ne 4) { throw 'the answer holds an address of a wrong length' }; $Data[$At..($At + 3)] -join '.' }
+        5 { (Read-DnsName $Data $At).Name }                          # the goal of an alias
+        6 { (Read-DnsName $Data $At -Loose).Name }                   # the first server of a zone
+        33 { (Read-DnsName $Data ($At + 6)).Name }
+    }
+    return @{ Row = @{ Part = 0; Name = $n.Name; Type = $type; Ttl = $ttl; Value = "$value" }; Next = $At + $size }
+}
+
+# An answer, taken apart. Own = the server holds the zone itself. Looks = it looks names up for others. Cut = too long for UDP.
+# Rows of part 1 are the answer, part 2 says who is responsible, part 3 holds additions: some filters name their list there.
+function Read-DnsReply([byte[]]$Data) {
+    if ($Data.Length -lt 12) { throw 'the answer is too short' }
+    $r = @{ Id = 256 * $Data[0] + $Data[1]; Own = [bool]($Data[2] -band 4); Cut = [bool]($Data[2] -band 2); Looks = [bool]($Data[3] -band 128)
+        Code = "$($DnsCode[[int]($Data[3] -band 15)])"; Name = ''; Rows = @() }
+    if (-not $r.Code) { $r.Code = "code $($Data[3] -band 15)" }
+    $at = 12
+    if (256 * $Data[4] + $Data[5]) { $n = Read-DnsName $Data $at; $r.Name = $n.Name; $at = $n.Next + 4 }
+    if ($r.Cut) { return $r }
+    $parts = @(1) * (256 * $Data[6] + $Data[7]) + @(2) * (256 * $Data[8] + $Data[9]) + @(3) * (256 * $Data[10] + $Data[11])
+    if ($parts.Count -gt 3000) { throw 'the answer holds too many rows' }
+    foreach ($part in $parts) {
+        try { $one = Read-DnsRow $Data $at } catch { if ($part -eq 3) { break }; throw }
+        $one.Row.Part = $part
+        $r.Rows += $one.Row
+        $at = $one.Next
+    }
+    return $r
+}
+
+# Asks one server many questions at the same time, over UDP. A question without an answer is asked again, twice. One result
+# for every question, in the same order. State: answer, silent (nobody answers), closed (no DNS server listens there), noway
+# (this computer has no route to it) or broken (an answer came that nobody can read). Ms = from the first question to the answer.
+function Send-DnsList([string]$Server, $Asks, [int[]]$Wait = $DnsWait) {
+    $Asks = @($Asks)
+    $out = @(foreach ($a in $Asks) { @{ Server = $Server; Name = $a.Name; Type = $a.Type; State = 'silent'; Reply = $null; Ms = 0; Way = 'UDP' } })
+    $first = Get-Random -Minimum 1 -Maximum 30000
+    $todo = New-Object System.Collections.Queue
+    for ($i = 0; $i -lt $Asks.Count; $i++) { $todo.Enqueue(@{ No = $i; Try = 0; Born = -1; At = 0 }) }
+    $open = @{}
+    $heard = $false
+    $shut = 0
     $time = [System.Diagnostics.Stopwatch]::StartNew()
-    $none = New-Object System.Collections.ArrayList
-    $dead = 0
-    foreach ($name in $DnsNames) {
-        try {
-            $got = @(Resolve-DnsName -Name $name -Type A -Server $Server -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop | Where-Object { $_.IPAddress })
-            if (-not $got.Count) { $null = $none.Add($name) }
+    $udp = New-Object System.Net.Sockets.UdpClient -ArgumentList ([System.Net.IPAddress]$Server).AddressFamily
+    try {
+        try { $udp.Connect($Server, (Get-DnsPort $Server)) } catch { foreach ($o in $out) { $o.State = 'noway' }; return , $out }
+        while ($todo.Count -or $open.Count) {
+            while ($todo.Count -and $open.Count -lt 25) {
+                $one = $todo.Dequeue()
+                $one.At = $time.ElapsedMilliseconds
+                if ($one.Born -lt 0) { $one.Born = $one.At }
+                $bytes = New-DnsAsk $Asks[$one.No] ($first + $one.No)
+                $open[$first + $one.No] = $one
+                try { $null = $udp.Send($bytes, $bytes.Length) } catch { $shut++ }
+            }
+            if ($udp.Client.Poll(20000, [System.Net.Sockets.SelectMode]::SelectRead)) {
+                $from = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+                try { $data = $udp.Receive([ref]$from) }
+                catch { $shut++; if ($shut -ge 3 -and -not $heard) { foreach ($o in $out) { $o.State = 'closed' }; break }; continue }
+                if ($data.Length -lt 2) { continue }
+                $id = 256 * $data[0] + $data[1]
+                $one = $open[$id]
+                if (-not $one) { continue }                          # a second answer to the same question
+                $heard = $true
+                $open.Remove($id)
+                $o = $out[$one.No]
+                $o.Ms = $time.ElapsedMilliseconds - $one.Born
+                try { $o.Reply = Read-DnsReply $data; $o.State = 'answer' } catch { $o.State = 'broken' }
+                continue
+            }
+            foreach ($id in @($open.Keys)) {
+                $one = $open[$id]
+                if ($time.ElapsedMilliseconds - $one.At -lt $Wait[$one.Try]) { continue }
+                $open.Remove($id)
+                if ($one.Try + 1 -lt $Wait.Count) { $one.Try++; $todo.Enqueue($one) }
+                elseif (-not $heard) { $todo.Clear(); $open.Clear(); break }       # a dead server is not asked a hundred times
+            }
         }
-        catch {
-            # 9003 = the server says that the name does not exist. 1460 and the like = no answer.
-            if ("$($_.Exception.NativeErrorCode)" -in '9003', '9501', '9002', '9005') { $null = $none.Add($name) } else { $dead++; if ($dead -ge 2) { break } }
-        }
     }
-    $ms = [Math]::Round($time.ElapsedMilliseconds / $DnsNames.Count)
-    $tcp = Test-Port $Server 53
-    if ($dead -ge 2) {
-        $text = "The DNS server $Server gives no answer."
-        if ($script:Way) { Add-Note $text 'dns-dead' $Server } else { Add-Fail $text 'dns-dead' $Server }
-        return
-    }
-    if ($none.Count) {
-        $text = "The DNS server $Server does not know $($none.Count) of $($DnsNames.Count) names: $($none -join ', ')"
-        if ($script:Way) { Add-Note $text } else { Add-Fail $text 'dns-name' $Server }
-        return
-    }
-    Add-Ok "The DNS server $Server knows all $($DnsNames.Count) names (about $ms ms each)."
-    if ($tcp -ne 'open') { Add-Note "The DNS server $Server answers on UDP, but not on TCP port 53. Long answers need TCP." }
+    finally { $udp.Close() }
+    return , $out
 }
 
-# The names of Azure Arc must lead to public addresses: Azure Local does not support an Azure Arc private link scope.
-function Test-ArcNames {
-    $names = 'gbl.his.arc.azure.com', 'eastus-gas.guestconfiguration.azure.com', 'eastus.dp.kubernetesconfiguration.azure.com'
-    $known = 0
-    $inside = @(foreach ($name in $names) {
-            $ip = @(Resolve-DnsName -Name $name -Type A -DnsOnly @Quiet | Where-Object { $_.IPAddress } | ForEach-Object { $_.IPAddress })
-            if ($ip.Count) { $known++ }
-            if (@($ip | Where-Object { Test-PrivateIp $_ }).Count) { "$name = $($ip -join ', ')" }
+# One question over TCP, as Windows asks when an answer is too long for UDP.
+function Send-DnsTcp([string]$Server, $Ask, [int]$Wait = 4000) {
+    $o = @{ Server = $Server; Name = $Ask.Name; Type = $Ask.Type; State = 'silent'; Reply = $null; Ms = 0; Way = 'TCP' }
+    $time = [System.Diagnostics.Stopwatch]::StartNew()
+    $tcp = New-Object System.Net.Sockets.TcpClient -ArgumentList ([System.Net.IPAddress]$Server).AddressFamily
+    try {
+        if (-not $tcp.ConnectAsync($Server, (Get-DnsPort $Server)).Wait($Wait)) { return $o }
+        $stream = $tcp.GetStream()
+        $stream.ReadTimeout = $Wait
+        $bytes = New-DnsAsk $Ask (Get-Random -Minimum 1 -Maximum 60000)
+        $all = [byte[]](@(($bytes.Length -shr 8), ($bytes.Length -band 255)) + $bytes)
+        $stream.Write($all, 0, $all.Length)
+        $head = Read-Bytes $stream 2
+        $o.Reply = Read-DnsReply (Read-Bytes $stream (256 * $head[0] + $head[1]))
+        $o.State = 'answer'
+    }
+    catch {
+        $e = $_.Exception
+        while ($e.InnerException) { $e = $e.InnerException }
+        if ($e -is [System.Net.Sockets.SocketException] -and "$($e.SocketErrorCode)" -eq 'ConnectionRefused') { $o.State = 'closed' }
+    }
+    finally { $tcp.Dispose(); $o.Ms = $time.ElapsedMilliseconds }
+    return $o
+}
+function Read-Bytes($Stream, [int]$Count) {
+    $data = New-Object byte[] $Count
+    $have = 0
+    while ($have -lt $Count) {
+        $n = $Stream.Read($data, $have, $Count - $have)
+        if ($n -le 0) { throw 'the connection was closed in the middle of an answer' }
+        $have += $n
+    }
+    return , $data
+}
+
+# Many questions to one server, the long answers over TCP as well. State 'cut' = the answer is too long for UDP, and TCP does not work.
+function Send-DnsAsk([string]$Server, $Asks, [int[]]$Wait = $DnsWait) {
+    $out = Send-DnsList $Server $Asks $Wait
+    $dead = $false
+    for ($i = 0; $i -lt $out.Count; $i++) {
+        if ($out[$i].State -ne 'answer' -or -not $out[$i].Reply.Cut) { continue }
+        $tcp = if ($dead) { @{ State = 'silent' } } else { Send-DnsTcp $Server @($Asks)[$i] }
+        if ($tcp.State -eq 'answer') { $out[$i] = $tcp } else { $dead = $true; $out[$i].State = 'cut' }
+    }
+    return , $out
+}
+
+# The same over HTTPS (port 443), for public DNS servers: many networks let only their own DNS servers use port 53. An answer
+# counts only when the certificate is a public one. So nobody on the way can change it.
+function Send-DnsWeb([string]$Server, $Asks, [int]$Seconds = $TimeoutSeconds) {
+    $TimeoutSeconds = [Math]::Min($Seconds, $TimeoutSeconds)                          # Invoke-Probe takes its limit from here
+    $Asks = @($Asks)
+    $latin = [System.Text.Encoding]::GetEncoding(28591)
+    $list = @(foreach ($a in $Asks) {
+            $q = [Convert]::ToBase64String((New-DnsAsk $a 0)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+            [pscustomobject]@{ Name = $Server; Port = 443; Tls = $true; Path = "/dns-query?dns=$q"; Once = $true }
         })
-    if ($inside.Count) { Add-Fail "Names of Azure Arc lead to private addresses: $($inside -join '; ')" 'dns-private' }
-    elseif ($known -eq $names.Count) { Add-Ok 'The names of Azure Arc lead to public addresses.' }
-    else { Write-Say "Only $known of $($names.Count) names of Azure Arc gave an address, so it is not known whether they lead to public ones." }
+    $said = @(Invoke-Probe $list)
+    $out = @(for ($i = 0; $i -lt $Asks.Count; $i++) {
+            $o = @{ Server = $Server; Name = $Asks[$i].Name; Type = $Asks[$i].Type; State = 'silent'; Reply = $null; Ms = 0; Way = 'HTTPS' }
+            $right = $said[$i].Status -eq 200 -and $said[$i].Headers['content-type'] -match '^application/dns' -and (Get-CertificateKind $said[$i]) -eq 'public'
+            if ($right) { try { $o.Reply = Read-DnsReply ($latin.GetBytes($said[$i].Body)); $o.State = 'answer' } catch { $o.State = 'broken' } }
+            $o
+        })
+    return , $out
+}
+#endregion
+
+#region THE WAY OF A NAME =============================================================================================
+# Most names of Azure are an alias: they point to another name, that one to the next, and only the last one has an address.
+# Every name on this way must be known, and they lie in different zones. So the script follows the way on every DNS server and
+# keeps the place where it breaks.
+#
+# At = the name that was asked last: the end of the way, or the place where it breaks. Way = all names up to there.
+# Code = why it breaks: NXDOMAIN (no such name), EMPTY (the name is there, but without an address), SERVFAIL, REFUSED, silent,
+# closed, broken, cut (too long for UDP, and TCP does not work) or ring. Zone and Holder = who said no. Left = for how many
+# seconds the server may remember this. Filter = the list of a DNS filter that hides the name. First = the first no on the way.
+# Half = the server says no to the question for the address, but it knows the alias, and the way behind it ends well.
+function New-DnsTrail([string]$Server, [string]$Name) {
+    return @{ Server = $Server; Name = $Name; At = $Name; Way = @($Name); Ips = @(); Good = $false; Done = $false; Ask = 'A'; Code = ''
+        Zone = ''; Holder = ''; Own = $false; Looks = $true; Left = 0; Filter = ''; Ms = 0; Tcp = $false; Signed = $false
+        First = $null; Half = $false }
+}
+
+# Follows many names on one server. The questions of one round go out together. Web = over HTTPS, for public DNS servers.
+function Get-DnsTrail([string]$Server, [string[]]$Names, [int[]]$Wait = $DnsWait, [switch]$Web) {
+    $trails = @(foreach ($n in $Names) { New-DnsTrail $Server $n.ToLowerInvariant().TrimEnd('.') })
+    foreach ($hop in 1..20) {
+        $open = @($trails | Where-Object { -not $_.Done })
+        if (-not $open.Count) { break }
+        $asks = @($open | ForEach-Object { @{ Name = $_.At; Type = $_.Ask } })
+        $got = if ($Web) { Send-DnsWeb $Server $asks } else { Send-DnsAsk $Server $asks $Wait }
+        # When not one name brings an answer of use, the server has a fault, not the names: to follow their ways would only take time.
+        if ($hop -eq 1) { $lost = -not @($got | Where-Object { $_.State -notin $DnsMute -and "$($_.Reply.Code)" -ne 'SERVFAIL' }).Count }
+        for ($i = 0; $i -lt $open.Count; $i++) { Step-DnsTrail $open[$i] @($got)[$i]; if ($lost) { $open[$i].Done = $true } }
+    }
+    foreach ($t in @($trails | Where-Object { -not $_.Done -and -not $_.Code })) { $t.Code = 'too many aliases' }
+    # SERVFAIL can mean that the server rejects a signature. Then the same question without the check gets an answer.
+    $sick = @($trails | Where-Object { $_.Code -eq 'SERVFAIL' })
+    if ($Web -or -not $sick.Count) { return , $trails }
+    if ($lost) { Test-Signed $Server $sick[0..0] $Wait }                         # one name first, when nothing works
+    if (-not $lost -or $sick[0].Signed) { Test-Signed $Server $sick $Wait }
+    return , $trails
+}
+function Test-Signed([string]$Server, $Trails, [int[]]$Wait) {
+    $got = Send-DnsAsk $Server @($Trails | ForEach-Object { @{ Name = $_.At; Type = 'A'; Unchecked = $true } }) $Wait
+    for ($i = 0; $i -lt $Trails.Count; $i++) { $Trails[$i].Signed = ($got[$i].State -eq 'answer' -and $got[$i].Reply.Code -eq 'NOERROR') }
+}
+
+# What the ways of all names say about the server. '' = it is of use for some of them. blind = it is there, but it finds out nothing. That
+# is the picture of a server whose forwarders are all dead: SERVFAIL, or silence for longer than anybody waits. But what it holds itself,
+# it says at once. silent, closed and noway = it gives no answer at all.
+function Test-AnyUse($Trails) { return [bool]@($Trails | Where-Object { $_.Good -or $_.Signed -or $_.Code -notin ($DnsMute + 'SERVFAIL') }).Count }
+function Get-ServerState([string]$Server, $Trails) {
+    if (Test-AnyUse $Trails) { return '' }
+    if (@($Trails | Where-Object { $_.Code -eq 'SERVFAIL' }).Count) { return 'blind' }
+    $code = @($Trails)[0].Code
+    if ($code -eq 'silent' -and (Send-DnsList $Server $KnownAsk $DnsWait[0])[0].State -eq 'answer') { return 'blind' }
+    return $code
+}
+function Get-BlindText([string]$What) {
+    return "$What is there, but it finds out no name of Azure: it says so (SERVFAIL), or no answer comes in " +
+        "$([int](($DnsWait | Measure-Object -Sum).Sum / 1000)) seconds. Most often none of its forwarders answers."
+}
+
+# Takes one answer into the way of a name. A server may leave the way out when it says no. Then it is asked for the alias
+# alone (CNAME): this finds the exact name that is missing, and not only the first one. It only finds the place: when the way
+# ends with an address all the same, the first no still holds. A program asks for the address, and it gets that no.
+function Step-DnsTrail($Trail, $Got) {
+    $Trail.Ms = [Math]::Max($Trail.Ms, $Got.Ms)
+    if ($Got.Way -eq 'TCP') { $Trail.Tcp = $true }
+    if ($Got.State -ne 'answer') {
+        if (-not $Trail.Code) { $Trail.Code = $Got.State }
+        if ($Got.State -eq 'silent' -and $Trail.Ask -eq 'A') { Save-FirstNo $Trail; $Trail.Ask = 'CNAME' } else { $Trail.Done = $true }
+        return
+    }
+    $from = $Trail.At
+    while ($true) {
+        $alias = @($Got.Reply.Rows | Where-Object { $_.Part -eq 1 -and $_.Type -eq 5 -and $_.Name -eq $Trail.At })[0]
+        if (-not $alias) { break }
+        if ($alias.Value -in $Trail.Way) { $Trail.Code = 'ring'; $Trail.Done = $true; return }
+        if ($Trail.Way.Count -ge 20) { $Trail.Code = 'too many aliases'; $Trail.Done = $true; return }
+        $Trail.At = $alias.Value
+        $Trail.Way += $alias.Value
+    }
+    $Trail.Ips = @($Got.Reply.Rows | Where-Object { $_.Part -eq 1 -and $_.Type -eq 1 -and $_.Name -eq $Trail.At } | ForEach-Object { $_.Value })
+    if ($Trail.Ips.Count) {
+        $Trail.Done = $true
+        if ($Trail.First) { foreach ($k in $Trail.First.Keys) { $Trail[$k] = $Trail.First[$k] }; $Trail.Half = $true; $Trail.Ips = @(); return }
+        $Trail.Good = $true; $Trail.Code = ''
+        return
+    }
+    $moved = $Trail.At -ne $from
+    if ($moved) { $Trail.Code = ''; $Trail.Ask = 'A' }
+    if ($moved -and $Got.Reply.Code -eq 'NOERROR') { return }                     # the way goes on: ask for the next name
+    if ($Trail.Ask -eq 'CNAME') { $Trail.Done = $true; return }                   # no alias there: the first answer holds
+    $Trail.Code = if ($Got.Reply.Code -eq 'NOERROR') { 'EMPTY' } else { $Got.Reply.Code }
+    $Trail.Own = $Got.Reply.Own
+    $Trail.Looks = $Got.Reply.Looks
+    $said = @($Got.Reply.Rows | Where-Object { $_.Part -eq 2 -and $_.Type -eq 6 })[0]
+    $Trail.Zone = ''; $Trail.Holder = ''; $Trail.Left = 0
+    if ($said) { $Trail.Zone = $(if ($said.Name) { $said.Name } else { '.' }); $Trail.Holder = $said.Value; $Trail.Left = $said.Ttl }
+    $list = @($Got.Reply.Rows | Where-Object { $_.Part -eq 3 -and $_.Type -eq 6 })[0]
+    $Trail.Filter = if ($list) { $list.Name } else { '' }
+    Save-FirstNo $Trail
+    if (-not $moved) { $Trail.Ask = 'CNAME' } elseif ($said) { $Trail.Done = $true }            # without a zone, the last name is asked alone
+}
+function Save-FirstNo($Trail) {
+    if ($Trail.First) { return }
+    $Trail.First = @{}
+    foreach ($k in 'At', 'Way', 'Code', 'Zone', 'Holder', 'Own', 'Looks', 'Left', 'Filter') { $Trail.First[$k] = $Trail[$k] }
+}
+#endregion
+
+#region PART 2: NAMES (DNS): WHAT IS ASKED, AND WHERE =================================================================
+# Purpose: every DNS server of this node must give a right address for every name that Azure Local needs. The registration and
+# the check before the deployment look them up. One server that does not know one name is enough to stop them.
+#
+# The names are those of the address table and the ones here. seen = on no list of Microsoft, but a running cluster in East US
+# asked for it on 23 December 2026. When such a name fails, it is only a note.
+$MoreNames = @'
+Need;Name;Port
+register;microsoft.com;asked only in DNS
+deploy;time.windows.com;123 UDP
+seen;eastus-qos.prod.warm.ingest.monitor.core.windows.net;443
+seen;westus-mdm.prod.hot.ingest.monitor.core.windows.net;443
+seen;cdn.oneget.org;443
+'@
+$NameRows = @()                               # the result of every name on every DNS server
+$NameItems = @()                              # the list of names itself
+$NameDead = @()                               # DNS servers without any answer of use
+$NameBlind = @()                              # those of them that are there, but find out nothing. They can still know your domain
+$Outside = @{}                                # what public DNS says about the names that fail
+$OutShut = @{}                                # ways to public DNS that are shut: they are not tried again for the next server
+
+function Get-NameList {
+    $out = [ordered]@{}
+    $rank = @($NeedShort.Keys)
+    $add = {
+        param($Name, $Need, $Port, [bool]$Own, [bool]$Gateway)
+        $old = $out[$Name]
+        if (-not $old) { $out[$Name] = [pscustomobject]@{ Name = $Name; Need = $Need; Port = "$Port"; Own = $Own; Gateway = $Gateway }; return }
+        if ($rank.IndexOf($Need) -lt $rank.IndexOf($old.Need)) { $old.Need = $Need }
+        if ("$Port" -notin ($old.Port -split ', ')) { $old.Port += ", $Port" }
+        $old.Gateway = $old.Gateway -and $Gateway
+    }
+    foreach ($a in @(Get-Address (Get-Maker))) { & $add $a.Name $a.Need $a.Port ($a.Group -eq 'own') $a.Gateway }
+    foreach ($m in @($MoreNames | ConvertFrom-Csv -Delimiter ';')) { & $add $m.Name $m.Need $m.Port $false $false }
+    foreach ($n in $ExtraName) { & $add $n 'asked' '' $false $false }
+    return @($out.Values)
+}
+
+# The DNS servers that are set on this node, with the network port of each. The addresses fec0:0:0:ffff::1 to 3 stand on every
+# port without an IPv6 server of its own: they are no servers.
+function Get-NameServer {
+    $ports = @(Get-NetAdapter @Quiet | Where-Object { "$($_.Status)" -eq 'Up' } | ForEach-Object { $_.ifIndex })
+    $gates = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 @Quiet | ForEach-Object { $_.ifIndex })
+    foreach ($family in 'IPv4', 'IPv6') {
+        foreach ($row in @(Get-DnsClientServerAddress -AddressFamily $family @Quiet)) {
+            if ($ports.Count -and $row.InterfaceIndex -notin $ports) { continue }
+            foreach ($ip in @($row.ServerAddresses | Where-Object { $_ -and $_ -notlike 'fec0:0:0:ffff::*' })) {
+                if ($ip -match '^fe80:[^%]+$') { $ip = "$ip%$($row.InterfaceIndex)" }           # such an address holds only on its own port
+                [pscustomobject]@{ Server = "$ip"; Port = "$($row.InterfaceAlias)"; Index = $row.InterfaceIndex; Family = $family
+                    Gate = ($row.InterfaceIndex -in $gates) }
+            }
+        }
+    }
+}
+
+# What one server is asked for. A public one cannot know names of your own, and they are nobody's business there.
+function Get-AskList([string]$Server, $List) { return @($List | Where-Object { $_.Need -ne 'asked' -or $Server -notmatch $OpenDns }) }
+
+function Invoke-Part2 {
+    $places = @(Get-NameServer)
+    $mine = @($places | ForEach-Object { $_.Server } | Select-Object -Unique)
+    $servers = if ($DnsServer.Count) { $DnsServer } else { $mine }
+    if (-not $servers.Count) { Add-Fail 'No DNS server is set on this node.' 'dns-set'; return }
+    $same = -not @($servers | Where-Object { $_ -notin $mine }).Count -and -not @($mine | Where-Object { $_ -notin $servers }).Count
+    if (Test-DnsRole) { $same = $false; Write-Say 'This computer is a DNS server itself. So its own zones and forwarders are tested too.' }
+    elseif (-not $same) { Write-Say 'These are not the DNS servers that this computer uses. So its own settings are left out.' }
+    $list = @(Get-NameList)
+    $script:NameItems = $list
+    Write-Say "$($list.Count) names are looked up, three times on every DNS server: $($servers -join ', ')"
+    if ($script:Way) { Write-Say 'With a proxy, the proxy looks up the names of Azure. So a name that fails here is only a note. Your domain is no note.' }
+    Test-AllNames $places $servers $list $same
+    if ($Fix -and (Invoke-NameFix $places)) {
+        Write-Say 'Something was changed. So the names are tested again. Only this second result counts.'
+        foreach ($f in @($Findings | Where-Object { $_.Part -eq 2 })) { $Findings.Remove($f) }
+        $places = @(Get-NameServer)
+        if (-not $DnsServer.Count) { $servers = @($places | ForEach-Object { $_.Server } | Select-Object -Unique) }
+        Test-AllNames $places $servers $list $true
+    }
+    Save-NameHistory $servers
+    if ($WatchMinutes) { Watch-Name $servers $list (60 * $WatchMinutes) }
+}
+# A dead server can be only a note: an IPv6 one, or any with a proxy. But when all of them are dead, nothing was tested, and that is never good.
+# With a proxy, a server that finds out no name of Azure is good enough: the proxy looks these names up.
+function Add-NothingTested([string[]]$Servers) {
+    if (@($Findings | Where-Object { $_.State -eq 'FAIL' -and $_.Item -in $Servers }).Count) { return }
+    if ($NameBlind.Count -and $script:Way) { return }
+    if ($NameBlind.Count) { Add-Fail "No DNS server finds out a name of Azure: $($NameBlind -join ', ')." 'dns-fail' $NameBlind[0]; return }
+    Add-Fail 'No DNS server answered, so not one name was tested. A node needs DNS also with a proxy: for its domain and for the cluster.' 'dns-dead'
+}
+function Test-AllNames($Places, [string[]]$Servers, $List, [bool]$Same) {
+    $script:NameRows = @()
+    $script:NameDead = @()
+    $script:NameBlind = @()
+    if ($Same) { Test-NameSettings $Places }
+    Test-NameCaught
+    foreach ($s in $Servers) { Test-NameServer $s $List }
+    if (-not $NameRows.Count) { Add-NothingTested $Servers }
+    if (Test-DnsRole) { Show-DnsRole $List }
+    if ($Same) { Test-WindowsLookup $List ([bool]@($Servers | Where-Object { $_ -match $OpenDns }).Count) }
+    Test-NameDomain $Servers $Same
+}
+
+# The settings of this node. What Microsoft asks for: the same DNS servers on every node, each of them knows the domain and the
+# internet, and none lies in the ranges that the resource bridge and Kubernetes use for themselves.
+$SelfDns = '^127\.|^::1$'
+# Google, Cloudflare, Quad9, OpenDNS, Level 3, Neustar, AdGuard, CleanBrowsing, Control D, Comodo, Yandex, and the one of Azure itself.
+$OpenDns = '^((8\.8\.[48]\.[48]|1\.[01]\.[01]\.[123]|9\.9\.9\.\d+|149\.112\.112\.\d+|208\.67\.22[02]\.\d+|4\.2\.2\.[1-6]|64\.6\.6[45]\.6|' +
+    '156\.154\.7[01]\.\d+|94\.140\.1[45]\.\d+|185\.228\.16[89]\.\d+|76\.76\.(2|10)\.\d+|8\.(26\.56|20\.247)\.\d+|77\.88\.8\.\d+|168\.63\.129\.16)$|' +
+    '2001:4860:4860::|2606:4700:4700::|2620:fe::|2620:119:(35|53)::)'
+function Test-NameSettings($Places) {
+    $before = $Findings.Count
+    $own = @(Get-NetIPAddress @Quiet | ForEach-Object { $_.IPAddress })
+    foreach ($s in @($Places | ForEach-Object { $_.Server } | Select-Object -Unique)) {
+        if ($s -match $SelfDns -or $s -in $own) { Add-Fail "This node asks itself for names ($s), but a node is no DNS server." 'dns-set' $s }
+        elseif ($s -match '^10\.(9[6-9]|10\d|11[01]|244)\.') {
+            Add-Note "The DNS server $s lies in a range that Kubernetes uses inside of the cluster (10.96.0.0/12 or 10.244.0.0/16)." 'dns-set' $s
+        }
+        elseif ($s -match $OpenDns) {
+            Add-Note "The DNS server $s is a public one. It cannot know your domain, and Microsoft does not support it here." 'dns-set' $s
+        }
+    }
+    if (-not @($Places | Where-Object { $_.Family -eq 'IPv4' }).Count) {
+        Add-Note 'Only IPv6 DNS servers are set on this node. The deployment of Azure Local takes IPv4 addresses of DNS servers only.' 'dns-set'
+    }
+    $names = @($Places | Group-Object Port | ForEach-Object { $_.Name })
+    $odd = @($Places | Where-Object { -not $_.Gate })
+    if ($odd.Count -and $odd.Count -lt $Places.Count) {
+        $some = @($odd | ForEach-Object { "$($_.Port) ($($_.Server))" }) -join ', '
+        Add-Note "DNS servers are also set on a network port without a gateway: $some. Windows can ask them too." 'dns-set'
+    }
+    elseif ($names.Count -gt 1) { Add-Note "DNS servers are set on $($names.Count) network ports: $($names -join ', '). One is enough." 'dns-set' }
+    $rule = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' @Quiet).SearchList)"
+    if ($rule) { Add-Note "A group policy sets the list of DNS suffixes ($rule). Microsoft does not support that on Azure Local." 'dns-set' }
+    $service = Get-Service Dnscache @Quiet
+    if ($service -and "$($service.Status)" -ne 'Running') { Add-Fail 'The service "DNS Client" of Windows does not run.' 'dns-client' }
+    if ($Findings.Count -eq $before) { Add-Ok 'The DNS settings of this node are in order.' }
+    if (@($Places | ForEach-Object { $_.Server } | Select-Object -Unique).Count -eq 1) {
+        Write-Say 'Only one DNS server is set. After the deployment you cannot add a second one: decide this before.'
+    }
+}
+#endregion
+
+#region PART 2: WHY A NAME HAS NO ADDRESS =============================================================================
+# Who holds a zone tells whether it is the public one. These are the holders of all 115 zones behind the names of the table, read
+# in public DNS on 23 December 2026. Every other holder is a server of your own, or an Azure private DNS zone. The name of a zone
+# proves nothing: Microsoft has public zones with "privatelink" in their name too.
+$PublicHolder = '(^|\.)(azure-dns\.(com|net|org|info)|dns-tm\.com|[a-z0-9-]*msedge\.net|akam\.net|akamai\.(net|com)|akamaiedge\.net|akamaitech\.net|' +
+    'akadns\.net|awsdns-\d+\.(com|net|org|co\.uk)|cloudflare\.(net|com)|fastly\.net|impervadns\.net|digicertdns\.com|constellix\.com|nsone\.net|' +
+    'broadcom\.net|dell\.com|hpecore\.net|hds\.com|gtld-servers\.net|root-servers\.net)$'
+function Test-OwnZone($Trail) { return [bool]$Trail.Zone -and $Trail.Holder -notmatch $PublicHolder }
+
+# Why this server gives no address. Cause is a key of $Causes. Why says it in one sentence that fits one name and many names.
+function Get-NameReason($Trail) {
+    $said = Get-NoReason $Trail
+    if ($Trail.Half) { $said.Why += '. Yet it knows the alias of the name, and the rest of the way' }
+    return $said
+}
+function Get-NoReason($Trail) {
+    $hit = { param($Cause, $Why) @{ Cause = $Cause; Why = $Why } }
+    switch ($Trail.Code) {
+        'silent' {
+            return (& $hit 'dns-fail' ('the server stays silent for it, although it answers for others. ' +
+                        'One of its forwarders is dead, or a DNS filter drops the question'))
+        }
+        'cut' { return (& $hit 'dns-tcp' 'the answer is too long for UDP, and the server does not answer over TCP') }
+        'ring' { return (& $hit 'dns-name' 'the aliases lead in a ring') }
+        'REFUSED' { return (& $hit 'dns-refuse' 'the server refuses to look it up (REFUSED)') }
+        'SERVFAIL' {
+            if ($Trail.Signed) { return (& $hit 'dns-fail' 'the server rejects the signature of the answer (DNSSEC)') }
+            return (& $hit 'dns-fail' 'the server cannot find it out (SERVFAIL)')
+        }
+    }
+    if ($Trail.Code -notin 'NXDOMAIN', 'EMPTY') { return (& $hit 'dns-fail' "the server gives an answer that is of no use ($($Trail.Code))") }
+    $no = if ($Trail.Code -eq 'EMPTY') { 'says that there is no address for it' } else { 'says that it does not exist' }
+    if ($Trail.Filter) { return (& $hit 'dns-name' "a filter list of the server hides it ($($Trail.Filter))") }
+    if ($Trail.Zone -eq '.' -and (Test-OwnZone $Trail)) {
+        return (& $hit 'dns-zone' "$($Trail.Holder) holds the root zone '.' itself. So it believes that no other zone exists, and asks nobody")
+    }
+    if (Test-OwnZone $Trail) { return (& $hit 'dns-zone' "the private zone $($Trail.Zone) $no. It is held by $($Trail.Holder)") }
+    if (-not $Trail.Looks) { return (& $hit 'dns-refuse' 'the server answers only for its own zones and asks nobody else (recursion is off)') }
+    if ($Trail.Zone) { return (& $hit 'dns-name' "the server $no. It names the public zone $($Trail.Zone), so its answer is an old one, or a filter made it") }
+    return (& $hit 'dns-name' "the server $no and names no zone. DNS filters answer in this way")
+}
+
+# An address came, but is it a right one? Known addresses of filters: Cisco Umbrella 146.112.61.x, FortiGate 208.91.112.55, an old
+# one of Palo Alto 72.5.65.111. Newer ones of Palo Alto are an alias with the word sinkhole.
+$FilterIp = '^(0\.|127\.|146\.112\.61\.|208\.91\.112\.55$|72\.5\.65\.111$)'
+function Test-OddIp([string]$Ip) { return $Ip -match $FilterIp -or $Ip -match '^198\.1[89]\.' -or (Test-PrivateIp $Ip) }
+function Get-AddressReason($Trail, $Item) {
+    $odd = @($Trail.Ips | Where-Object { Test-OddIp $_ })
+    $sink = @($Trail.Ips | Where-Object { $_ -match $FilterIp })
+    if ($sink.Count -or "$($Trail.Way)" -match 'sinkhole') {
+        return @{ Cause = 'dns-sink'; Why = "the server gives the address $(@($sink + $Trail.Ips)[0]). It belongs to a filter, or it leads nowhere" }
+    }
+    # A private endpoint for a key vault or a storage account of your own is supported.
+    if (-not $odd.Count -or $Item.Own) { return $null }
+    $arc = $Item.Name -match '\.(his\.arc|guestconfiguration|kubernetesconfiguration)\.azure\.com$'
+    if ($arc) { return @{ Cause = 'dns-private'; Why = "the server gives the private address $($odd[0]). Names of Azure Arc must have public ones" } }
+    return @{ Cause = 'dns-private'; Why = "the server gives the private address $($odd[0]). Part 5 shows whether that works"; Soft = $true }
+}
+
+# What the rest of the world gets for a name. Asked over HTTPS first: many networks let only their own DNS servers use port 53.
+# Names of your domain and names from -ExtraName are never asked outside.
+$PublicDns = '1.1.1.1', '8.8.8.8'
+# Can this be an answer of public DNS? Over port 53 a device on the way can answer in its place: then a no names no zone, or a zone
+# that nobody outside holds, and an address belongs to a filter or to a private network.
+function Test-OutsideAnswer($Trail, [bool]$Web) {
+    if ($Trail.Good) { return -not @($Trail.Ips | Where-Object { Test-OddIp $_ }).Count }
+    if ($Trail.Code -notin 'NXDOMAIN', 'EMPTY') { return $false }
+    return $Web -or ([bool]$Trail.Zone -and -not (Test-OwnZone $Trail))
+}
+function Find-Outside([string[]]$Names) {
+    $todo = @($Names | Where-Object { $_ -and -not $Outside.ContainsKey($_) } | Select-Object -Unique | Select-Object -First 40)
+    if ($NoPublicDns -or -not $todo.Count) { return }
+    foreach ($web in $true, $false) {
+        # Over port 53 a device on the way can answer in place of the public server. Then its answer proves nothing.
+        if (-not $web -and $script:Caught) { return }
+        foreach ($ip in $PublicDns) {
+            if ($OutShut["$web $ip"]) { continue }
+            # One question first: when this way is shut, forty of them would only wait.
+            $first = @(@{ Name = 'microsoft.com'; Type = 'A' })
+            $said = if ($web) { Send-DnsWeb $ip $first 4 } else { Send-DnsAsk $ip $first $DnsWait[0] }
+            if (@($said)[0].State -ne 'answer') { $OutShut["$web $ip"] = $true; continue }
+            $got = Get-DnsTrail $ip $todo $DnsWait[0..1] -Web:$web
+            foreach ($t in @($got | Where-Object { Test-OutsideAnswer $_ $web })) { $Outside[$t.Name] = $t }
+            $todo = @($todo | Where-Object { -not $Outside.ContainsKey($_) })
+            if (-not $todo.Count) { return }
+        }
+    }
+}
+
+# Is a fault of this name only a note? With a proxy or an Arc gateway the node does not look the name up itself.
+function Test-SoftItem($Item) { return [bool]$script:Way -or ([bool]$ArcGateway -and $Item.Gateway) -or $Item.Need -eq 'seen' }
+
+# The verdict for one name on one server. It stays OK, or it gets a state, a cause and a reason.
+function Set-NameResult($Row) {
+    $t = $Row.Trail
+    $there = $Outside[$Row.Name]
+    if ($t.Good) {
+        $said = Get-AddressReason $t $Row.Item
+        if ($said -and $Row.Bad -lt $Row.Tries) { $said.Why = "in $($Row.Bad) of $($Row.Tries) tries, $($said.Why)" }
+    }
+    elseif ($there -and -not $there.Good) {
+        $said = @{ Cause = 'dns-gone'; Why = 'public DNS does not know this name either'; Soft = $true }
+        if ($Row.Item.Own) { $said.Why += '. It is not made yet, or it is written wrong' }
+    }
+    else {
+        $said = Get-NameReason $t
+        if ($Row.Bad -lt $Row.Tries) {
+            $said = @{ Cause = 'dns-flap'; Why = "$($Row.Bad) of $($Row.Tries) tries gave no right address: $($said.Why)"; Soft = ($Row.Bad -eq 1) }
+        }
+    }
+    if (-not $said) { return }
+    $Row.State = if ($said.Soft -or (Test-SoftItem $Row.Item)) { 'NOTE' } else { 'FAIL' }
+    $Row.Cause = $said.Cause
+    $Row.Why = $said.Why
+}
+#endregion
+
+#region PART 2: THE TESTS =============================================================================================
+# One DNS server: all names, three times. When it changes its answer from one time to the next, that is a fault too.
+function Test-NameServer([string]$Server, $List) {
+    $all = $List.Count
+    $List = @(Get-AskList $Server $List)
+    if ($List.Count -lt $all) { Write-Say "$Server is a public DNS server, so it is not asked for names of your own." }
+    $names = @($List | ForEach-Object { $_.Name })
+    $rounds = New-Object System.Collections.ArrayList
+    foreach ($i in 1..3) {
+        $got = Get-DnsTrail $Server $names $(if ($i -eq 1) { $DnsWait } else { $DnsWait[0..1] })
+        $null = $rounds.Add($got)
+        if (-not (Test-AnyUse $got) -or @($got | Where-Object { $_.Code -in $DnsMute }).Count -gt 20) { break }      # to ask again would only take time
+    }
+    $tcp = Send-DnsTcp $Server $KnownAsk
+    $state = Get-ServerState $Server @($rounds | ForEach-Object { $_ })
+    if ($state) { Add-DeadServer $Server $state $tcp; return }
+    $rows = @(for ($n = 0; $n -lt $names.Count; $n++) { New-NameRow $Server $List[$n] @(foreach ($r in $rounds) { $r[$n] }) })
+    $odd = @($rows | Where-Object { $_.Bad })
+    Find-Outside @($odd | Where-Object { $_.Item.Need -ne 'asked' } | ForEach-Object { $_.Name })
+    foreach ($r in $odd) { Set-NameResult $r }
+    $script:NameRows += $rows
+    Show-NameResult $Server $rows $tcp
+    Test-PrivateZone $Server $rows
+}
+
+# One name on one server, out of all tries. A wrong address counts as bad, also when it comes only once. Of the tries without an
+# address, the one with an answer says more than silence: a slow server gives its reason only when it has the time.
+function New-NameRow([string]$Server, $Item, $Tries) {
+    $no = @($Tries | Where-Object { -not $_.Good })
+    $wrong = @($Tries | Where-Object { $_.Good -and (Get-AddressReason $_ $Item) })
+    $best = @(@($no | Where-Object { $_.Code -notin $DnsMute }) + $no + $wrong + $Tries)[0]
+    $slow = [int]($Tries | ForEach-Object { $_.Ms } | Measure-Object -Maximum).Maximum
+    return [pscustomobject]@{ Server = $Server; Name = $Item.Name; Item = $Item; State = 'OK'; Cause = ''; Why = ''; Trail = $best
+        Bad = $no.Count + $wrong.Count; Tries = $Tries.Count; Ms = $slow }
+}
+
+# A server without any answer of use is one fault of its own, not a fault of every name.
+function Add-DeadServer([string]$Server, [string]$State, $Tcp) {
+    $script:NameDead += $Server
+    $text = "The DNS server $Server gives no answer."
+    $cause = 'dns-dead'
+    if ($State -eq 'blind') { $script:NameBlind += $Server; $text = Get-BlindText "The DNS server $Server"; $cause = 'dns-fail' }
+    elseif ($Tcp.State -eq 'answer') { $text = "The DNS server $Server answers over TCP, but not over UDP: something blocks UDP port 53." }
+    elseif ($State -eq 'closed') { $text = "The computer $Server is there, but it is no DNS server: nothing listens on UDP port 53." }
+    elseif ($State -eq 'noway') { $text = "This computer has no way to the DNS server ${Server}: no gateway or route leads there." }
+    $v6 = $Server -like '*:*'
+    if ($v6) { $text += ' The check of Microsoft asks only the IPv4 servers. But Windows asks this one too, and waits for it.' }
+    Add-Finding $(if ($v6 -or $script:Way) { 'NOTE' } else { 'FAIL' }) $text $cause $Server
+}
+
+# These zones lie on the way of names of the list, and companies make private zones with the same names. In public DNS the holder is
+# always Microsoft. So a server that names another holder has a private zone: names in it are missing sooner or later.
+$ArcZones = 'privatelink.his.arc.azure.com', 'privatelink.guestconfiguration.azure.com', 'privatelink.dp.kubernetesconfiguration.azure.com'
+$MoreZones = 'privatelink.azure.com', 'privatelink.monitor.azure.com', 'privatelink.obo.arc.azure.com'
+function Test-PrivateZone([string]$Server, $Rows) {
+    $got = Send-DnsAsk $Server @($ArcZones + $MoreZones | ForEach-Object { @{ Name = $_; Type = 'SOA' } })
+    foreach ($g in $got) {
+        $own = @($g.Reply.Rows | Where-Object { $_.Part -eq 1 -and $_.Type -eq 6 -and $_.Name -eq $g.Name })[0]
+        if (-not $own -or $own.Value -match $PublicHolder) { continue }
+        # When names are missing in it, the lines above say so already.
+        if (@($Rows | Where-Object { $_.State -ne 'OK' -and $_.Trail.Zone -eq $g.Name }).Count) { continue }
+        $text = "The DNS server $Server has a private zone $($g.Name), held by $($own.Value). No name is missing in it now."
+        if ($g.Name -in $ArcZones) { $text += ' But Azure Local does not support a private link for Azure Arc.' }
+        Add-Note $text 'dns-zone' $Server
+    }
+}
+
+# What one server got right, and every fault once: names with the same reason stand together.
+function Show-NameResult([string]$Server, $Rows, $Tcp) {
+    $slow = [int]($Rows | ForEach-Object { $_.Ms } | Measure-Object -Maximum).Maximum
+    $bad = @($Rows | Where-Object { $_.State -ne 'OK' })
+    if (-not $bad.Count) { Add-Ok "The DNS server $Server gives a right address for all $($Rows.Count) names. The slowest one took $slow ms." }
+    else {
+        $hard = [bool]@($bad | Where-Object { $_.State -eq 'FAIL' }).Count
+        $text = "The DNS server $Server gives a right address for $($Rows.Count - $bad.Count) of $($Rows.Count) names."
+        Write-Marked $(if ($hard) { 'FAIL  ' } else { 'NOTE  ' }) $text $(if ($hard) { 'Red' } else { 'Yellow' })
+        foreach ($g in @($bad | Group-Object State, Cause, Why | Sort-Object { $_.Group[0].State }, { -$_.Count })) {
+            $one = $g.Group[0]
+            $text = "${Server}: $(Get-NameText $g.Group): $($one.Why)."
+            $null = $Findings.Add([pscustomobject]@{ Part = $script:PartNo; State = $one.State; Text = $text; Cause = $one.Cause; Item = $Server })
+            Write-Marked '        ' $text $(if ($one.State -eq 'FAIL') { 'Red' } else { 'Yellow' })
+        }
+    }
+    if ($Tcp.State -ne 'answer') { Add-Note "The DNS server $Server answers over UDP, but not over TCP port 53. Long answers need TCP." 'dns-tcp' $Server }
+    if ($slow -gt 5000) { Add-Note "The DNS server $Server needed up to $slow ms for one name. Windows waits only a few seconds." 'dns-fail' $Server }
+}
+# One name with the place where it breaks, or the first names of many.
+function Get-NameText($Rows) {
+    $t = $Rows[0].Trail
+    if ($Rows.Count -eq 1) { return "$($Rows[0].Name)$(if (-not $t.Good -and $t.At -ne $Rows[0].Name) { " breaks at $($t.At)" })" }
+    return "$(Get-Many $Rows.Count 'name') ($(Get-Some @($Rows | ForEach-Object { $_.Name })))"
+}
+
+# Asks an address where nobody can be: 192.0.2.53 is reserved for examples in books. When an answer comes all the same, a device
+# on the way answers DNS questions itself. Then a repair on the DNS server may never reach this node.
+$NobodyIp = '192.0.2.53'
+function Test-NameCaught {
+    $said = Send-DnsList $NobodyIp @(@{ Name = 'microsoft.com'; Type = 'A' }) $DnsWait[0]
+    $script:Caught = $said[0].State -eq 'answer'
+    if (-not $script:Caught) { return }
+    Add-Note 'A device between this node and the DNS servers answers DNS questions itself, whatever address is asked.' 'dns-caught'
+}
+
+# How Windows itself looks up the names, as the check of Microsoft does it. Its own memory, its rules (NRPT) and the hosts file come
+# before every DNS server.
+function Get-WindowsAnswer([string[]]$Names) {
+    $null = [System.Threading.ThreadPool]::SetMinThreads(64, 64)     # every lookup waits in a thread of its own
+    $tasks = @(foreach ($n in $Names) { [System.Net.Dns]::GetHostAddressesAsync($n) })
+    $time = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($time.ElapsedMilliseconds -lt 30000 -and @($tasks | Where-Object { -not $_.IsCompleted }).Count) { Start-Sleep -Milliseconds 50 }
+    $out = @{}
+    for ($i = 0; $i -lt $Names.Count; $i++) {
+        $out[$Names[$i]] = @(if ("$($tasks[$i].Status)" -eq 'RanToCompletion') { $tasks[$i].Result | ForEach-Object { "$_" } })
+    }
+    return $out
+}
+function Test-WindowsLookup($List, [bool]$Public) {
+    if ($Public) { $List = @($List | Where-Object { $_.Need -ne 'asked' }) }          # Windows could ask the public server for them
+    $right = @{}
+    foreach ($r in $NameRows) { if (-not $right.ContainsKey($r.Name)) { $right[$r.Name] = $r.Trail.Ips } }
+    foreach ($r in @($NameRows | Where-Object { $_.State -ne 'OK' })) { $right.Remove($r.Name) }
+    $names = @($List | ForEach-Object { $_.Name } | Where-Object { $right.ContainsKey($_) })
+    if (-not $names.Count) { return }                                  # no server knows a name: Windows cannot be better
+    $said = Get-WindowsAnswer $names
+    $gone = @($names | Where-Object { -not $said[$_].Count })
+    $odd = { param($Ips) [bool]@($Ips | Where-Object { Test-OddIp $_ }).Count }
+    $else = @($names | Where-Object { (& $odd $said[$_]) -and -not (& $odd $right[$_]) })
+    if (-not $gone.Count -and -not $else.Count) { Add-Ok "Windows itself finds these names too ($($names.Count))."; return }
+    $add = if ($script:Way) { ${function:Add-Note} } else { ${function:Add-Fail} }
+    if ($gone.Count) {
+        $old = @(Get-DnsClientCache @Quiet | Where-Object { $_.Entry -in $gone -and [int]$_.Status -ne 0 } |
+                ForEach-Object { $_.Entry } | Select-Object -Unique)
+        $text = "Windows on this node does not find $(Get-Many $gone.Count 'name') that the DNS servers know: "
+        $text += "$(Get-Some $gone)."
+        if ($old.Count) { $text += " For $($old.Count) of them Windows remembers an old answer." }
+        & $add $text 'dns-client'
+    }
+    if ($else.Count) {
+        $text = "Windows on this node leads $(Get-Many $else.Count 'name') to another place than the DNS servers: "
+        $text += "$($else[0]) = $($said[$else[0]] -join ', ')."
+        $lines = @(Get-HostsLine | Where-Object { @($_.Names | Where-Object { $_ -in $else }).Count } | ForEach-Object { $_.No })
+        if ($lines.Count) { $text += " Its hosts file says so in line $($lines -join ', ')." }
+        & $add $text 'dns-client'
+    }
+    $rules = @(Get-DnsClientNrptPolicy -Effective @Quiet | ForEach-Object { $_.Namespace } | Where-Object { $_ } | Select-Object -Unique)
+    if ($rules.Count) { Write-Say "Rules on this node send some names to certain DNS servers (NRPT): $(@($rules | Select-Object -First 6) -join ', ')" }
+}
+
+# Your own domain. The check before the deployment asks every DNS server for the name of the domain itself. The join asks for the
+# domain controllers. Old entries for the node or the cluster stand in the way: the cluster cannot write its own over them.
+function Get-DomainName {
+    if ($Domain) { return $Domain }
+    $me = Get-CimInstance Win32_ComputerSystem @Quiet
+    if ($me.PartOfDomain) { return $me.Domain }
+}
+function Test-NameDomain([string[]]$Servers, [bool]$Same) {
+    $name = Get-DomainName
+    if (-not $name) { Write-Say 'Your domain was not tested. The deployment needs it on every DNS server. Give its name with -Domain contoso.com.'; return }
+    $mine = @(if ($Same) { Get-NetIPAddress -AddressFamily IPv4 @Quiet | ForEach-Object { $_.IPAddress } })
+    foreach ($s in @($Servers | Where-Object { $_ -notin $NameDead -or $_ -in $NameBlind })) {
+        if ($s -notmatch $OpenDns) { Test-DomainOn $s $name $mine; continue }
+        Add-Fail "The DNS server $s is a public one. It cannot know your domain $name, so it was not asked for it." 'dns-domain' $s
+    }
+}
+function Test-DomainOn([string]$Server, [string]$Name, [string[]]$Mine) {
+    $asks = @(@{ Name = $Name; Type = 'A' }, @{ Name = "_ldap._tcp.dc._msdcs.$Name"; Type = 'SRV' }, @{ Name = "$env:COMPUTERNAME.$Name"; Type = 'A' },
+        @{ Name = "no-such-name-$(Get-Random -Maximum 99999).$Name"; Type = 'A' })
+    if ($ClusterName) { $asks += @{ Name = "$ClusterName.$Name"; Type = 'A' } }
+    $got = Send-DnsAsk $Server $asks
+    $row = {
+        param($No, $Type)
+        @($got[$No].Reply.Rows | Where-Object { $_.Part -eq 1 -and $_.Type -eq $Type } | ForEach-Object { $_.Value } | Select-Object -Unique)
+    }
+    # A big domain has a long list of domain controllers. It does not fit into UDP.
+    if (@($got[0], $got[1] | Where-Object { $_.State -eq 'cut' }).Count) {
+        Add-Fail "The DNS server $Server knows the domain $Name, but its answer is too long for UDP, and it does not answer over TCP port 53." 'dns-tcp' $Server
+        return
+    }
+    $dc = @(& $row 1 33)
+    $code = {
+        param($No)
+        if ($got[$No].State -ne 'answer') { return $got[$No].State }
+        if ($got[$No].Reply.Code -eq 'NOERROR') { 'no entry' } else { $got[$No].Reply.Code }
+    }
+    $miss = @(if (-not @(& $row 0 1).Count) { "the name $Name itself ($(& $code 0))" }
+        if (-not $dc.Count) { "its domain controllers (_ldap._tcp.dc._msdcs.$Name, $(& $code 1))" })
+    if ($miss.Count) { Add-Fail "The DNS server $Server does not know $($miss -join ' and ')." 'dns-domain' $Server; return }
+    $trails = Get-DnsTrail $Server @($dc | Select-Object -First 16)
+    $lost = @($trails | Where-Object { -not $_.Good } | ForEach-Object { $_.Name })
+    if ($lost.Count) { Add-Note "The DNS server $Server knows the domain $Name, but gives no address for: $($lost -join ', ')." 'dns-domain' $Server }
+    else { Add-Ok "The DNS server $Server knows the domain $Name and its $($dc.Count) domain controllers." }
+    $any = @(& $row 3 1)
+    if ($any.Count) {
+        Add-Note "The DNS server $Server gives the address $($any[0]) for every name in $Name, also for one that nobody made (entry *)." 'dns-own' $Server
+        return
+    }
+    $node = @(& $row 2 1)
+    if ($Mine.Count -and $node.Count -and -not @($node | Where-Object { $_ -in $Mine }).Count) {
+        $text = "The DNS server $Server has an old entry for this node: $env:COMPUTERNAME = $($node -join ', ')."
+        Add-Note "$text The node does not have this address." 'dns-own' $Server
+    }
+    if (-not $ClusterName) { return }
+    $cluster = @(& $row 4 1)
+    if ($cluster.Count) {
+        $text = "The DNS server $Server has an entry for the cluster already: $ClusterName = $($cluster -join ', ')."
+        Add-Note "$text It must be the address that the new cluster gets." 'dns-own' $Server
+    }
+    else { Add-Ok "The DNS server $Server has no old entry for the cluster $ClusterName. Only a deployment without a domain needs one before it starts." }
+}
+#endregion
+
+#region PART 2: ITS FILES =============================================================================================
+# DNS-Names.txt        the whole list: every name, the domains behind them, and the way of each name
+# DNS-Names.csv        one row for every name, with the answer of every DNS server
+# DNS-To-Ask-For.txt   only when something fails: where it breaks, and how the DNS team sees and repairs it
+#
+# The domains in which all names and all their aliases lie, read on 23 December 2026. A DNS filter must let them through.
+$NameDomains = ('aka.ms akadns.net akahost.net akamai.net akamaiedge.net akamaized.net a-msedge.net arc-msedge.net arm-msedge.net azcr.io azure.com ' +
+    'azure.net azurecr.io azureedge.net azurefd.net azurewebsites.net cloudapp.net cloudflare.net cloudfront.net digicert.com edgekey.net edgesuite.net ' +
+    'fastly.net fb-t-msedge.net globalsign.com globalsigncdn.com impervadns.net mcr-msedge.net microsoft.com microsoftmetrics.com ' +
+    'microsoftonline.com msftcloudes.com msftconnecttest.com msidentity.com oneget.org p-dc-msedge.net p-msedge.net powershellgallery.com ' +
+    'symantec.com symcd.com tm-azurefd.net t-msedge.net trafficmanager.net visualstudio.com waconazure.com windows.com windows.net ' +
+    'windowsupdate.com') -split ' '
+
+# The best way that is known for a name: the one of public DNS, or that of a server that answered well.
+function Get-BestTrail([string]$Name) {
+    if ($Outside[$Name] -and $Outside[$Name].Good) { return $Outside[$Name] }
+    $rows = @($NameRows | Where-Object { $_.Name -eq $Name })
+    return @(@($rows | Where-Object { $_.State -eq 'OK' }) + $rows | ForEach-Object { $_.Trail })[0]
+}
+# A server that gives no answer is a fault of its own. It makes a name bad only when no other server gave an address for it.
+function Get-NameTable {
+    $servers = @(Get-TestedServer)
+    foreach ($item in $NameItems) {
+        $mine = @($NameRows | Where-Object { $_.Name -eq $item.Name })
+        $bad = @($mine | Where-Object { $_.State -ne 'OK' } | Sort-Object State)[0]
+        $result = if ($bad) { $bad.State } elseif ($mine.Count) { 'OK' } elseif ($NameDead.Count -and -not $script:Way) { 'FAIL' } else { 'NOTE' }
+        $row = [ordered]@{ Result = $result; Name = $item.Name; NeededFor = $NeedShort[$item.Need]; Port = $item.Port }
+        foreach ($s in $servers) {
+            $row[$s] = $(if ($s -in $NameBlind) { 'the server finds out no name' } elseif ($s -in $NameDead) { 'the server gives no answer' }
+                else { 'not asked: a public server' })
+        }
+        foreach ($m in $mine) { $row[$m.Server] = $(if ($m.State -eq 'OK') { $m.Trail.Ips -join ' ' } else { $m.Why }) }
+        $row.BreaksAt = "$(if ($bad -and -not $bad.Trail.Good) { $bad.Trail.At })"
+        $row.Zone = "$($bad.Trail.Zone)"
+        $row.HeldBy = "$($bad.Trail.Holder)"
+        $row.WholeWay = "$((Get-BestTrail $item.Name).Way -join ' > ')"
+        [pscustomobject]$row
+    }
+}
+
+function Get-NameListText {
+    $items = $NameItems
+    $ways = @(@(foreach ($i in $items) { Get-BestTrail $i.Name }) | Where-Object { $_ })
+    # Only ways that end well: the way to a filter must not stand among the domains that the filter lets through.
+    $good = @($NameRows | Where-Object { $_.State -eq 'OK' } | ForEach-Object { $_.Trail }) + @($Outside.Values | Where-Object { $_.Good })
+    $far = @($good | ForEach-Object { $_.Way } | Where-Object { $_ -like '*.*' } | ForEach-Object { $_.Split('.')[-2..-1] -join '.' })
+    'WHAT AN AZURE LOCAL NODE MUST BE ABLE TO LOOK UP IN DNS, REGION EAST US'
+    "Made by Test-AzLocalConnectivity.ps1 1.1.0 on $([DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm')) UTC."
+    ''
+    "1. THE NAMES ($($items.Count)). Every DNS server of every node must give an address for each of them."
+    foreach ($need in $NeedShort.Keys) {
+        $some = @($items | Where-Object { $_.Need -eq $need } | Sort-Object Name)
+        if ($some.Count) { ''; "   $($NeedShort[$need]):"; $some | ForEach-Object { "      $($_.Name)" } }
+    }
+    ''
+    '   Azure gives the nodes more names below these at any time:'
+    @(Get-AllRule | Where-Object { $_.To -like '*[*]*' } | ForEach-Object { "      $($_.To)" } | Select-Object -Unique | Sort-Object)
+    ''
+    '2. THE DOMAINS BEHIND THEM. Most names are an alias for other names, and Microsoft changes those at any time. So a DNS filter'
+    '   must let through these domains, each with everything below it:'
+    @($NameDomains + $far | Sort-Object -Unique | ForEach-Object { "      $_" })
+    ''
+    '3. PRIVATE ZONES HIDE NAMES. A DNS server that holds a zone answers for it alone. What is missing in the zone does not exist for'
+    '   the nodes. Azure Local does not support an Azure Arc private link scope. So the DNS servers of the nodes must not hold these'
+    '   zones, and must not forward them to a private DNS zone in Azure:'
+    @($ArcZones | ForEach-Object { "      $_" })
+    '   Names of the list also lead into these. When your DNS holds one of them, look that nothing is missing in it:'
+    @($MoreZones | ForEach-Object { "      $_" })
+    ''
+    '4. YOUR OWN DOMAIN. Every DNS server of the nodes must also know:'
+    '      contoso.com                          the name of your domain itself (A)'
+    '      _ldap._tcp.dc._msdcs.contoso.com     the domain controllers (SRV), and the address of each of them (A)'
+    '   Old entries (A) for the names of the nodes and of the new cluster must be gone, or show the right address.'
+    ''
+    '5. THE WAY OF EVERY NAME, as it was on this day'
+    if (-not $ways.Count) { '   No DNS server gave an answer, so it is not known.' }
+    foreach ($w in $ways) { ''; "   $($w.Name)"; Get-WayText $w }
+}
+# The way of a name after its first name, one step in a line, and the addresses at its end.
+function Get-WayText($Trail) {
+    @($Trail.Way | Select-Object -Skip 1 | ForEach-Object { "      > $_" })
+    if ($Trail.Good) { "      = $($Trail.Ips -join ', ')" } else { "      here it breaks: $($Trail.Code)" }
+}
+
+# How the DNS team sees one fault on its own server, and what repairs it. The commands are those of a Windows DNS server.
+function Get-NameHelp($Rows) {
+    $Row = $Rows[0]
+    $at = $Row.Trail.At
+    $server = $Row.Server
+    $apart = 'Give the nodes DNS servers without this zone. Microsoft asks for that when a company uses private links for Azure Arc.'
+    $filter = 'A DNS filter hides the name (in the firewall, or as a service). Let it through, and the domains in part 2 of DNS-Names.txt.'
+    $forward = "Resolve-DnsName $at -Type A -DnsOnly -Server <address of the forwarder>"
+    if ($Row.Item.Need -eq 'asked') {
+        return @{ See = "Resolve-DnsName $at -DnsOnly -Server $server", 'Get-DnsServerZone'
+            Do = 'Check how the name is written.', 'Add it to its zone, or forward the zone to a DNS server that knows it.' }
+    }
+    switch ($Row.Cause) {
+        'dns-zone' { return (Get-ZoneHelp $Rows $apart) }
+        'dns-private' { return @{ See = "Resolve-DnsName $($Row.Name) -DnsOnly -Server $server", 'Get-DnsServerZone'; Do = , $apart } }
+        'dns-tcp' {
+            return @{ See = , "Test-NetConnection $server -Port 53"
+                Do = , 'Allow port 53 over TCP, from the node to this server and from this server to its forwarders.' }
+        }
+        'dns-refuse' {
+            return @{ See = 'Get-DnsServerRecursion', 'Get-DnsServerQueryResolutionPolicy', 'Get-DnsServerForwarder'
+                Do = , "Allow $script:From to ask this server for names of the internet (recursion), and set forwarders." }
+        }
+        { $_ -in 'dns-fail', 'dns-flap' } {
+            $signed = if ($Row.Trail.Signed) { 'It rejects a signature (DNSSEC): check its clock, and whether the forwarder passes signatures on.' }
+            return @{ See = 'Get-DnsServerForwarder', 'Test-DnsServer -IPAddress <address of the forwarder> -Context Forwarder', $forward
+                Do = 'This server must reach every one of its forwarders on port 53, UDP and TCP. Take one out that does not answer.', $filter, $signed }
+        }
+    }
+    return @{ See = 'Get-DnsServerForwarder', $forward; Do = $filter, 'Or the server remembers an old answer: Clear-DnsServerCache -Force' }
+}
+# A private zone that does not hold the names. The quick way copies the missing entries from public DNS into the zone.
+function Get-ZoneHelp($Rows, [string]$Apart) {
+    $zone = $Rows[0].Trail.Zone
+    $azure = $Rows[0].Trail.Holder -match 'azureprivatedns\.net$'
+    $look = "Get-DnsServerZone -Name '$zone' | Format-List ZoneName, ZoneType, MasterServers"
+    if ($zone -eq '.') {
+        return @{ See = , $look; Do = , 'Take the zone "." away from this server, and set forwarders. With this zone it never asks another server.' }
+    }
+    $new = @(foreach ($r in $Rows) { Get-NewEntry $r $azure }) | Select-Object -Unique
+    if ($azure) {
+        $help = @{ See = "$look     (a conditional forwarder to Azure?)", "In the Azure portal: Private DNS zones > $zone > Recordsets"; Run = $new
+            Do = $Apart, 'Or, in the Azure portal: Private DNS zones > this zone > Virtual network links > your link > "Enable fallback to internet".',
+                'Or, when nobody needs the zone: take away the conditional forwarder that leads to it.' }
+        if ($new) { $help.Do += 'Or, as a quick way for today, add the missing names to this zone in the portal. Their goals can change at any time.' }
+        return $help
+    }
+    $help = @{ See = $look, "Get-DnsServerResourceRecord -ZoneName '$zone'"; Run = $new
+        Do = $Apart, 'Or, when nobody needs the zone: take it away, or the conditional forwarder that leads to it.' }
+    if ($new) { $help.Do += 'Or, as a quick way for today, add the missing names on the server that holds the zone. Their goals can change at any time.' }
+    return $help
+}
+# The entry that is missing in a private zone: for the portal of Azure, or as a command for a Windows DNS server.
+function Get-NewEntry($Row, [bool]$Azure) {
+    $next = Get-NextName $Row
+    $leaf = $Row.Trail.At -replace "\.?$([regex]::Escape($Row.Trail.Zone))$", ''
+    if (-not $next -or -not $leaf) { return }
+    if ($Azure) { return "$leaf   CNAME   $next" }
+    return "Add-DnsServerResourceRecordCName -ZoneName '$($Row.Trail.Zone)' -Name '$leaf' -HostNameAlias '$next'"
+}
+# The name that public DNS gives as the next one, after the place where the way breaks.
+function Get-NextName($Row) {
+    $there = $Outside[$Row.Name]
+    if (-not $there -or -not $there.Good) { return '' }
+    $i = [array]::IndexOf([string[]]$there.Way, [string]$Row.Trail.At)
+    if ($i -lt 0 -or $i + 1 -ge $there.Way.Count) { return '' }
+    return $there.Way[$i + 1]
+}
+
+function Get-DnsText {
+    $bad = @($NameRows | Where-Object { $_.State -eq 'FAIL' })
+    'To the DNS team: what Azure Local needs from your DNS servers, and what they do not give now'
+    "Tested on $([DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm')) UTC from $env:COMPUTERNAME, address $script:From. Every name was asked three times."
+    'The deployment of Azure Local stops until every DNS server of the node gives a right address for every name.'
+    $known = @($bad | ForEach-Object { $_.Name } | Select-Object -Unique | Where-Object { $Outside[$_].Good })
+    if ($known.Count) { "In public DNS, $($known.Count) of the names that fail here do have an address today." }
+    $n = 0
+    foreach ($g in @($bad | Group-Object Server, Cause, Why)) { $n++; Get-DnsCase $n $g.Group }
+    $other = @(Get-DnsOther)
+    if ($other.Count) { ''; ''; $(if ($n) { 'ALSO SEEN' } else { 'WHAT IS WRONG' }); @($other | ForEach-Object { "   - $($_.Text)" }) }
+    if ($NameBlind.Count) {
+        ''
+        "   A server that finds out nothing ($($NameBlind -join ', ')). To see why, in PowerShell on this server:"
+        '      Get-DnsServerForwarder'
+        '      Test-DnsServer -IPAddress <address of the forwarder> -Context Forwarder'
+        '   To repair it: the server must reach every one of its forwarders on port 53, UDP and TCP. Take one out that does not answer.'
+    }
+    ''
+    ''
+    'AFTER THE REPAIR'
+    '   On the DNS server:   Clear-DnsServerCache -Force       it forgets its old answers'
+    '   On the node:         Clear-DnsClientCache'
+    '   Then test again:     powershell -ExecutionPolicy Bypass -File Test-AzLocalConnectivity.ps1 -Part 2'
+    ''
+    'YOU CAN RUN THIS TEST YOURSELF, on any Windows PC or on the DNS server. There it also reads its zones and tests its forwarders:'
+    "   powershell -ExecutionPolicy Bypass -File Test-AzLocalConnectivity.ps1 -Part 2 -DnsServer $(@(Get-TestedServer) -join ',')"
+    '   It is at https://github.com/iris-luca/azure-local-connectivity-test. The whole list of names and domains is in DNS-Names.txt.'
+}
+function Get-TestedServer { @($NameRows | ForEach-Object { $_.Server }) + $NameDead | Select-Object -Unique }
+function Get-DnsOther {
+    $keys = 'dns-dead', 'dns-domain', 'dns-own', 'dns-tcp', 'dns-caught'
+    $whole = { param($f) $f.State -eq 'NOTE' -and $f.Cause -eq 'dns-zone' }                # a private zone in which nothing is missing yet
+    @($Findings | Where-Object { $_.Part -eq 2 -and $_.State -ne 'OK' -and
+            ($_.Cause -in $keys -or $_.Item -eq 'role' -or ($_.Cause -eq 'dns-fail' -and $_.Item -in $NameBlind) -or (& $whole $_)) })
+}
+function Get-DnsCase([int]$No, $Rows) {
+    $one = $Rows[0]
+    $t = $one.Trail
+    $there = $Outside[$one.Name]
+    $help = Get-NameHelp $Rows
+    ''
+    ''
+    "$No. DNS SERVER $($one.Server): $($Rows.Count) $(if ($Rows.Count -eq 1) { 'NAME' } else { 'NAMES' })"
+    @($Rows | ForEach-Object { "      $($_.Name)" })
+    "   What is wrong: $($one.Why)."
+    if ($t.Zone) { "   Who said so: the zone $($t.Zone), held by $($t.Holder). The server may remember this for $($t.Left) seconds." }
+    "   The way of $($one.Name) on this server:"
+    Get-WayText $t
+    if ($there -and $there.Good) { '   The same way in public DNS:'; Get-WayText $there }
+    '   To see it, in PowerShell on the DNS server:'
+    @($help.See | ForEach-Object { "      $_" })
+    '   To repair it:'
+    @($help.Do | Where-Object { $_ } | ForEach-Object { "      - $_" })
+    @($help.Run | Where-Object { $_ } | ForEach-Object { "        $_" })
+}
+
+function Test-DnsAsk { return [bool](@($NameRows | Where-Object { $_.State -eq 'FAIL' }).Count -or @(Get-DnsOther).Count) }
+function Save-NameFiles([string]$Place) {
+    if (-not $NameItems.Count) { return }
+    Save-Table @(Get-NameTable) (Join-Path $Place 'DNS-Names.csv')
+    Set-Content -LiteralPath (Join-Path $Place 'DNS-Names.txt') -Value @(Get-NameListText) -Encoding UTF8
+    if (Test-DnsAsk) { Set-Content -LiteralPath (Join-Path $Place 'DNS-To-Ask-For.txt') -Value @(Get-DnsText) -Encoding UTF8 }
+}
+
+# One line for every run and every server, in a file beside the folders of the runs. So a repair can be followed: which names are
+# good again, and which ones are new.
+# When it is open in Excel, it cannot be written: this must not end the test.
+function Save-NameHistory([string[]]$Servers) {
+    $file = Join-Path $Folder 'DNS-History.csv'
+    try { Add-NameHistory $file $Servers }
+    catch { Write-Say "This run does not stand in DNS-History.csv, because the file cannot be read or written: $(Get-ErrorText $_)" }
+}
+function Add-NameHistory([string]$File, [string[]]$Servers) {
+    $there = [bool](Get-Item -LiteralPath $File @Quiet).Length
+    $old = @(if ($there) { Import-Csv -LiteralPath $File })
+    $names = @($NameItems | ForEach-Object { $_.Name })
+    $rows = @(foreach ($s in $Servers) {
+            $bad = @($NameRows | Where-Object { $_.Server -eq $s -and $_.State -ne 'OK' } | ForEach-Object { $_.Name })
+            if ($s -in $NameDead) { $bad = $names }
+            $last = @($old | Where-Object { $_.Server -eq $s })[-1]
+            if ($last) { Show-NameHistory $s $last $bad $names }
+            [pscustomobject]@{ Time = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'); Node = $env:COMPUTERNAME; Server = $s; Names = $names.Count
+                Good = $names.Count - $bad.Count; NoRightAddress = $bad -join ' ' }
+        })
+    $lines = @($rows | ConvertTo-Csv @NoType | Select-Object -Skip ([int]$there))            # the names of the columns stand there already
+    Add-Content -LiteralPath $File -Value $lines -Encoding UTF8
+}
+function Show-NameHistory([string]$Server, $Last, [string[]]$Bad, [string[]]$Names) {
+    $was = @($Last.NoRightAddress -split ' ' | Where-Object { $_ -and $_ -in $Names })
+    $mended = @($was | Where-Object { $_ -notin $Bad })
+    $new = @($Bad | Where-Object { $_ -notin $was })
+    if (-not $was.Count -and -not $Bad.Count) { return }
+    $some = { param($List) if ($List.Count) { " ($(Get-Some $List 3))" } }
+    Write-Say ("${Server}, compared with $($Last.Time): good again: $($mended.Count)$(& $some $mended), " +
+        "new faults: $($new.Count)$(& $some $new), still without a right address: $($Bad.Count - $new.Count).")
+}
+#endregion
+
+#region PART 2: -FIX AND -WATCHMINUTES ================================================================================
+# -Fix repairs what is wrong on this node itself. Every change is shown as a command, and it is done only after a yes. The command
+# that takes it back goes into DNS-Undo.ps1 first. The script never changes a DNS server: DNS-To-Ask-For.txt is for its team.
+function Get-NameFix($Places) {
+    if (@($Findings | Where-Object { $_.Part -eq 2 -and $_.State -ne 'OK' }).Count) {
+        @{ Text = 'Clear the memory of the DNS client. Windows forgets its old answers.'; Run = 'Clear-DnsClientCache'; Back = '' }
+    }
+    Get-HostsFix
+    if (Test-Member) {
+        Write-Say 'This node is part of a cluster, so its DNS servers stay: Microsoft does not support a change after the deployment.'
+        return
+    }
+    $set = { param($Index, $To) "Set-DnsClientServerAddress -InterfaceIndex $Index -ServerAddresses $(@($To | ForEach-Object { "'$_'" }) -join ', ')" }
+    $none = { param($Index) "Set-DnsClientServerAddress -InterfaceIndex $Index -ResetServerAddresses" }
+    $main = @($Places | Where-Object { $_.Gate -and $_.Family -eq 'IPv4' })
+    foreach ($g in @($Places | Where-Object { -not $_.Gate -and $_.Family -eq 'IPv4' -and $main.Count } | Group-Object Index)) {
+        @{ Text = "Take the DNS servers off the port $($g.Group[0].Port). It has no gateway."; Run = (& $none $g.Name)
+            Back = (& $set $g.Name @($g.Group | ForEach-Object { $_.Server })) }
+    }
+    $want = @(Get-WantedServer $main)
+    if (-not $want.Count) { return }
+    $ways = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 @Quiet | ForEach-Object { $_.ifIndex })
+    $index = @(@($main | ForEach-Object { $_.Index }) + $ways)[0]
+    if (-not $index) { return }
+    $old = @($main | Where-Object { $_.Index -eq $index } | ForEach-Object { $_.Server })
+    $text = "Set the DNS servers of the port with the gateway to: $($want -join ', '). Before: $(if ($old.Count) { $old -join ', ' } else { 'none' })."
+    if (-not (Get-DomainName)) { $text += ' Nobody has tested whether they know your domain: -Domain contoso.com does that.' }
+    @{ Text = $text
+        Run = "$(& $set $index $want); Clear-DnsClientCache"
+        Back = $(if ($old.Count -and -not (Test-DhcpDns $index)) { & $set $index $old } else { & $none $index }) }
+}
+# The lines of the hosts file that hold nothing but names of Microsoft. A line with a name of your own as well is left to you. The file
+# is read and written byte by byte (28591 = one character for every byte), so nothing else in it changes, whatever its characters are.
+function Get-HostsFix {
+    $lines = @(Get-HostsLine | Where-Object { $_.Theirs.Count })
+    foreach ($m in @($lines | Where-Object { $_.Theirs.Count -lt $_.Names.Count })) {
+        Write-Say "Line $($m.No) of the hosts file has a name of Microsoft and one of your own. Mend it by hand: $($m.Text)"
+    }
+    $lines = @($lines | Where-Object { $_.Theirs.Count -eq $_.Names.Count })
+    if (-not $lines.Count) { return }
+    if (([System.IO.File]::ReadAllBytes($HostsFile)[0..1] -join ' ') -in '255 254', '254 255') {
+        Write-Say 'The hosts file is saved as Unicode (UTF-16). Save it as plain text, then -Fix can mend its lines.'
+        return
+    }
+    $copy = Join-Path $script:Place 'hosts.before'
+    @{ Text = 'Take these lines out of the hosts file. They lead names of Microsoft to a fixed address:'
+        More = @($lines | ForEach-Object { "$($_.No): $($_.Text)" })
+        Back = "Copy-Item -LiteralPath '$copy' -Destination '$HostsFile' -Force"
+        Run = "Copy-Item -LiteralPath '$HostsFile' -Destination '$copy'; `$e = [Text.Encoding]::GetEncoding(28591); `$n = 0; " +
+            "`$all = [regex]::Matches(`$e.GetString([IO.File]::ReadAllBytes('$copy')), '[^\r\n]*(\r\n|\r|\n|\z)'); " +
+            "`$rest = @(`$all | Where-Object { `$n++; `$n -notin $(@($lines | ForEach-Object { $_.No }) -join ', ') } | ForEach-Object { `$_.Value }); " +
+            "[IO.File]::WriteAllBytes('$HostsFile', `$e.GetBytes(-join `$rest))" }
+}
+# Is this node part of a cluster? It is one also when its cluster service is stopped: then the service still starts by itself, or
+# the database of the cluster lies on the disk.
+function Test-Member {
+    $service = Get-Service ClusSvc @Quiet
+    if (-not $service) { return $false }
+    if ("$($service.Status)" -ne 'Stopped' -or "$($service.StartType)" -ne 'Disabled') { return $true }
+    return Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Cluster\CLUSDB')
+}
+# Did the DNS servers of a port come from DHCP? Then the way back is to forget the ones that were typed, not to type the old ones.
+function Test-DhcpDns([int]$Index) {
+    $id = (Get-NetAdapter -InterfaceIndex $Index @Quiet).InterfaceGuid
+    if (-not $id) { return $false }
+    $set = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$id" @Quiet
+    return -not $set.NameServer -and [bool]$set.DhcpNameServer
+}
+# The DNS servers that the port should have: those of -DnsServer, else the old ones without the dead ones. They are set only when every
+# one of them is without a fault: it gives a right address for every name, it knows your domain, and it is no public one.
+function Get-WantedServer($Main) {
+    $now = @($Main | ForEach-Object { $_.Server } | Select-Object -Unique)
+    $alive = @($NameRows | ForEach-Object { $_.Server }) + @(if ($script:Way) { $NameBlind })      # with a proxy, your domain is enough
+    $want = @(if ($DnsServer.Count) { $DnsServer } else { $now | Where-Object { $_ -in $alive } })
+    if (-not $want.Count -or ($now -join ' ') -eq ($want -join ' ')) { return }
+    $sick = @($Findings | Where-Object { $_.State -eq 'FAIL' } | ForEach-Object { $_.Item })
+    $bad = @($want | Where-Object { $_ -notin $alive -or $_ -in $sick -or $_ -match $OpenDns })
+    if (-not $bad.Count) { return $want }
+    if ($DnsServer.Count) { Write-Say "The servers of -DnsServer are not set on this node, because they have faults of their own: $($bad -join ', ')" }
+    else { Write-Say "The dead server stays in the settings for now, because the others have faults of their own: $($bad -join ', ')" }
+}
+
+function Invoke-NameFix($Places) {
+    if (-not $script:IsAdmin) { Write-Say '-Fix works only in PowerShell as Administrator. Nothing was changed.'; return $false }
+    # The service alone counts, also when it is stopped or its commands are missing: a domain controller is no node.
+    if (Get-Service DNS @Quiet) { Write-Say '-Fix repairs the settings of a node. This computer is a DNS server, so nothing was changed.'; return $false }
+    $fixes = @(Get-NameFix $Places)
+    if (-not $fixes.Count) { Write-Say '-Fix: there is nothing to repair on this node.'; return $false }
+    $done = 0
+    foreach ($f in $fixes) {
+        Write-Host ''
+        Write-Marked 'FIX   ' $f.Text 'Cyan'
+        foreach ($m in @($f.More | Where-Object { $_ })) { Write-Marked '      ' "   $m" 'Cyan' }
+        Write-Marked '      ' " $($f.Run)"
+        $said = try { Read-Host '        Do this now? [y/N]' } catch { '' }
+        if ("$said" -notmatch '^\s*(y|yes)\s*$') { Write-Marked '      ' 'It stays as it was.'; continue }
+        try {
+            if ($f.Back) { Add-Content -LiteralPath (Join-Path $script:Place 'DNS-Undo.ps1') -Value $f.Back -Encoding UTF8 }
+            $null = & ([scriptblock]::Create($f.Run))
+            $done++
+            Write-Marked '      ' $(if ($f.Back) { 'Done. DNS-Undo.ps1 takes it back.' } else { 'Done.' })
+        }
+        catch { Write-Marked '      ' "This did not work: $(Get-ErrorText $_)" 'Red' }
+    }
+    Write-Host ''
+    return [bool]$done
+}
+
+# -WatchMinutes looks up all names twice a minute and shows only what changes. So a fault that comes and goes is caught before the
+# deployment meets it. Every change goes into DNS-Watch.csv at once: Ctrl+C loses nothing.
+function Watch-Name([string[]]$Servers, $List, [double]$Seconds) {
+    $file = Join-Path $script:Place 'DNS-Watch.csv'
+    $end = [DateTime]::Now.AddSeconds($Seconds)
+    Write-Host ''
+    Write-Say "Watching these names until $($end.ToString('HH:mm')), twice a minute. Only changes are shown. Ctrl+C ends it: DNS-Watch.csv keeps them."
+    $script:Unwritten = @()
+    Add-WatchLine $file 'Time,Server,Name,Now,BreaksAt'
+    $seen = [ordered]@{}
+    $round = 0
+    while ([DateTime]::Now -lt $end) {
+        $round++
+        $next = [DateTime]::Now.AddSeconds($WatchSeconds)
+        foreach ($s in $Servers) { Watch-Server $s @(Get-AskList $s $List) $seen $file }
+        while ([DateTime]::Now -lt $next -and [DateTime]::Now -lt $end) { Start-Sleep -Milliseconds 200 }
+    }
+    Show-Watch @($seen.Values) $round
+    if ($script:Unwritten.Count) { Write-Say 'DNS-Watch.csv is open in another program, so some lines are missing in it. Screen.log has them all.' }
+}
+function Watch-Server([string]$Server, $List, $Seen, [string]$File) {
+    $got = Get-DnsTrail $Server @($List | ForEach-Object { $_.Name }) $DnsWait[0..1]
+    $state = Get-ServerState $Server $got
+    $now = if (-not $state) { 'OK' } elseif ($state -eq 'blind') { 'the server finds out nothing' } else { 'the server is silent' }
+    Add-Look $Seen $Server 'any name' $now 'any name' $File ([bool]$script:Way -or $Server -like '*:*')
+    if ($state) { return }
+    for ($i = 0; $i -lt $List.Count; $i++) {
+        $t = $got[$i]
+        $now = if (-not $t.Good) { $t.Code } elseif (Get-AddressReason $t $List[$i]) { "address $($t.Ips[0])" } else { 'OK' }
+        Add-Look $Seen $Server $t.Name $now $t.At $File (Test-SoftItem $List[$i])
+    }
+}
+# One look at one name. What has changed goes on the screen and into the file. Fell = how often a good name turned bad. Soft = the
+# deployment does not need this name from this server: with a proxy, for example.
+function Add-Look($Seen, [string]$Server, [string]$Name, [string]$Now, [string]$At, [string]$File, [bool]$Soft) {
+    $key = "$Server|$Name"
+    if (-not $Seen.Contains($key)) { $Seen[$key] = @{ Server = $Server; Name = $Name; Last = ''; Looks = 0; Bad = 0; Fell = 0; Soft = $Soft } }
+    $w = $Seen[$key]
+    $before = $w.Last
+    $w.Last = $Now
+    $w.Looks++
+    if ($Now -ne 'OK') { $w.Bad++; if ($before -eq 'OK') { $w.Fell++ } }
+    if ($Now -eq $before -or ($Now -eq 'OK' -and -not $before)) { return }
+    $time = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')
+    Add-WatchLine $File "$time,$Server,$Name,$Now,$At"
+    $text = if ($Now -eq 'OK') { 'has a right address again' } else { "has no right address: $Now$(if ($At -ne $Name) { " at $At" })" }
+    Write-Marked "$($time.Substring(11))  " "${Server}: $Name $text" $(if ($Now -eq 'OK') { 'Green' } else { 'Red' })
+}
+# A file that is open in Excel cannot be written. Then the lines wait for the next one, and the watch goes on.
+function Add-WatchLine([string]$File, [string]$Line) {
+    $script:Unwritten += $Line
+    try { Add-Content -LiteralPath $File -Value $script:Unwritten -Encoding UTF8; $script:Unwritten = @() } catch { $null = $_ }
+}
+# The end of the watch. A name that was bad at first and good from then on was repaired. A name that turned bad is a fault: once is
+# a note, more often stops a deployment, when it needs that name. A name that was bad all the time stands in the result of part 2 already.
+function Show-Watch($Seen, [int]$Rounds) {
+    $some = @($Seen | Where-Object { $_.Bad -and $_.Bad -lt $_.Looks })
+    if (-not $some.Count) { Add-Ok "The answers stayed the same in all $Rounds rounds."; return }
+    foreach ($g in @($some | Where-Object { -not $_.Fell } | Group-Object { $_.Server })) {
+        $names = "$(Get-Many $g.Count 'name') ($(Get-Some @($g.Group | ForEach-Object { $_.Name })))"
+        Add-Ok "$($g.Name) was repaired while it was watched: a right address again for $names. Test again: the result above is from before."
+    }
+    foreach ($g in @($some | Where-Object { $_.Fell } | Group-Object { "$($_.Server)|$($_.Bad)" })) {
+        $one = $g.Group[0]
+        $names = if ($g.Count -eq 1) { $one.Name } else { "$(Get-Many $g.Count 'name') ($(Get-Some @($g.Group | ForEach-Object { $_.Name })))" }
+        $text = "While it was watched, $($one.Server) gave no right answer for $names in $($one.Bad) of $Rounds rounds."
+        $hard = $one.Bad -gt 1 -and @($g.Group | Where-Object { -not $_.Soft }).Count
+        if ($hard) { Add-Fail $text 'dns-flap' $one.Server } else { Add-Note $text 'dns-flap' $one.Server }
+    }
+}
+$WatchSeconds = 30
+#endregion
+
+#region PART 2: ON THE DNS SERVER ITSELF ==============================================================================
+# Started on a Windows DNS server, the script reads its settings as well. So it can say which of its own zones hides a name, and
+# which of its forwarders does not know one. It only reads.
+function Test-DnsRole {
+    return "$((Get-Service DNS @Quiet).Status)" -eq 'Running' -and [bool](Get-Command Get-DnsServerZone @Quiet)
+}
+function Show-DnsRole($List) {
+    $names = @($List | Where-Object { $_.Need -ne 'asked' } | ForEach-Object { $_.Name })
+    try {
+        $zones = @(Get-DnsServerZone | Where-Object { -not $_.IsReverseLookupZone -and $_.ZoneName -notin 'TrustAnchors', '..RootHints' })
+        $ahead = Get-DnsServerForwarder
+        $looks = [bool](Get-DnsServerRecursion).Enable
+    }
+    catch { Add-Note "The settings of this DNS server cannot be read: $(Get-ErrorText $_)"; return }
+    $script:NameUsers = Get-NameUser
+    if (-not $looks) { Add-RoleFail 'On this DNS server, recursion is switched off: it asks nobody for names of the internet.' 'dns-refuse' }
+    foreach ($z in $zones) { Test-RoleZone $z $names }
+    foreach ($ip in @($ahead.IPAddress | Where-Object { $_ })) { Test-RoleForwarder "$ip" $names '' }
+    if (-not @($ahead.IPAddress).Count -or $ahead.UseRootHint) {
+        Write-Say 'This DNS server also asks the servers of the internet itself (root hints). For that it needs port 53 to every address, UDP and TCP.'
+    }
+    if (-not (Get-Command Get-DnsServerQueryResolutionPolicy @Quiet)) { return }            # Windows Server 2012 R2 has none
+    $rules = @(Get-DnsServerQueryResolutionPolicy @Quiet)
+    if ($rules.Count) { Write-Say "This DNS server has $(Get-Many $rules.Count 'rule') of its own for questions: Get-DnsServerQueryResolutionPolicy" }
+}
+# With a proxy, the nodes do not need this server for names of Azure. Then a fault is only a note.
+function Add-RoleFail([string]$Text, [string]$Cause) { Add-Finding $(if ($script:Way) { 'NOTE' } else { 'FAIL' }) $Text $Cause 'role' }
+
+# Which names of the list lead over which other names? So a fault of an alias can be judged like the names that need it.
+function Get-NameUser {
+    $out = @{}
+    $byName = @{}
+    foreach ($i in $NameItems) { $byName[$i.Name] = $i }
+    foreach ($t in @($NameRows | ForEach-Object { $_.Trail }) + @($Outside.Values) + @($NameItems | ForEach-Object { @{ Name = $_.Name; Way = @($_.Name) } })) {
+        $item = $byName[$t.Name]
+        if (-not $item) { continue }
+        foreach ($n in $t.Way) { if (-not $out[$n]) { $out[$n] = @{} }; $out[$n][$item.Name] = $item }
+    }
+    return $out
+}
+# A name that public DNS does not know either is only a note too: Microsoft has taken it away.
+function Test-SoftName([string]$Name) {
+    $users = @($script:NameUsers[$Name].Values | Where-Object { $_ })
+    $hard = @($users | Where-Object { -not (Test-SoftItem $_) -and -not ($Outside[$_.Name] -and -not $Outside[$_.Name].Good) })
+    return [bool]$script:Way -or ($users.Count -and -not $hard.Count)
+}
+
+# A zone of this server that lies on the way of a name. The server answers for it alone, and never asks anybody else.
+function Test-RoleZone($Zone, [string[]]$Names) {
+    $name = $Zone.ZoneName
+    $below = { param($List) @($List | Where-Object { $name -eq '.' -or $_ -eq $name -or $_ -like "*.$name" } | Select-Object -Unique) }
+    $ways = @($Names) + @($NameRows | ForEach-Object { $_.Trail.Way }) + @($Outside.Values | ForEach-Object { $_.Way })
+    $hit = & $below $ways
+    if (-not $hit.Count) { return }
+    $kind = "$($Zone.ZoneType)"
+    if ($kind -eq 'Forwarder') {
+        foreach ($ip in @($Zone.MasterServers)) { Test-RoleForwarder "$ip" $hit $name }
+        return
+    }
+    if ($name -eq '.') {
+        Add-RoleFail "This DNS server holds the root zone '.' itself ($kind). So it asks nobody else, whatever forwarders it has." 'dns-zone'
+        return
+    }
+    $bad = @($NameRows | Where-Object { $_.State -eq 'FAIL' -and $_.Trail.Zone -eq $name } | ForEach-Object { $_.Name } | Select-Object -Unique)
+    $some = "$(@($bad | Select-Object -First 6) -join ', ')$(if ($bad.Count -gt 6) { " and $($bad.Count - 6) more" })"
+    $text = "This DNS server holds the zone $name itself ($kind). $(Get-Many $hit.Count 'name') of the list lead into it."
+    if ($bad.Count) { Add-RoleFail "$text Missing there: $some." 'dns-zone' }
+    else { Add-Finding 'NOTE' "$text Nothing is missing there now. When Microsoft changes a name, it will be." 'dns-zone' 'role' }
+}
+
+# A server that this one asks. Every one of them must know every name: Windows uses the next one only when the first is silent.
+function Test-RoleForwarder([string]$Server, [string[]]$Names, [string]$Zone) {
+    $what = if ($Zone) { "The forwarder $Server for the zone $Zone" } else { "The forwarder $Server" }
+    $got = Get-DnsTrail $Server $Names
+    $bad = @($got | Where-Object { -not $_.Good })
+    if (-not $bad.Count) { Add-Finding 'OK' "$what knows every name of the list that belongs to it ($($Names.Count))." '' 'role'; return }
+    $state = Get-ServerState $Server $got
+    if ($state -eq 'blind') { Add-RoleFail (Get-BlindText $what) 'dns-fail'; return }
+    if ($state) { Add-RoleFail "$what gives no answer to this server." 'dns-dead'; return }
+    # Does the rest of the world know these names? Asked only for names of Azure, never for one of your own.
+    Find-Outside @($bad | ForEach-Object { $_.Name } | Where-Object { 'asked' -notin @($script:NameUsers[$_].Values | ForEach-Object { $_.Need }) })
+    foreach ($g in @($bad | Group-Object { [bool](Test-SoftName $_.Name) }, { (Get-NameReason $_).Why })) {
+        $one = $g.Group[0]
+        $said = Get-NameReason $one
+        $some = Get-Some @($g.Group | ForEach-Object { "$($_.Name)$(if ($_.At -ne $_.Name) { " at $($_.At)" })" })
+        $state = if (Test-SoftName $one.Name) { 'NOTE' } else { 'FAIL' }
+        Add-Finding $state "$what gives no address for $(Get-Many $g.Count 'name') ($some): $($said.Why)." $said.Cause 'role'
+    }
 }
 #endregion
 
@@ -1340,24 +2694,26 @@ function Show-AgentLog {
 #region THE RESULT ====================================================================================================
 # What is wrong, in the order in which it is solved, and what to ask for. Then the files.
 function Get-Problem {
+    $all = @(foreach ($key in $Causes.Keys) { Get-ProblemOf $key })
     $n = 0
-    foreach ($key in $Causes.Keys) {
-        $mine = @($Findings | Where-Object { $_.Cause -eq $key })
-        if (-not $mine.Count) { continue }
-        $n++
-        $c = $Causes[$key]
-        $do = $c.Do
-        if ($key -eq 'arc' -and $script:Connected) {
-            $do = 'This node is connected to Azure, so the registration itself is done. When the same error comes again, open a case with Microsoft.'
-        }
-        [pscustomobject]@{ No = $n; Key = $key; Hard = [bool]@($mine | Where-Object { $_.State -eq 'FAIL' }).Count
-            Title = $c.Title; Means = $c.Means; Who = $c.Who; Do = $do; Lines = @($mine | ForEach-Object { $_.Text } | Select-Object -Unique) }
+    foreach ($p in @($all | Where-Object { $_.Hard }) + @($all | Where-Object { -not $_.Hard })) { $n++; $p.No = $n; $p }      # notes come last
+}
+function Get-ProblemOf([string]$Key) {
+    $mine = @($Findings | Where-Object { $_.Cause -eq $Key })
+    if (-not $mine.Count) { return }
+    $c = $Causes[$Key]
+    $do = $c.Do
+    if ($Key -eq 'arc' -and $script:Connected) {
+        $do = 'This node is connected to Azure, so the registration itself is done. When the same error comes again, open a case with Microsoft.'
     }
+    [pscustomobject]@{ No = 0; Key = $Key; Hard = [bool]@($mine | Where-Object { $_.State -eq 'FAIL' }).Count
+        Title = $c.Title; Means = $c.Means; Who = $c.Who; Do = $do; Lines = @($mine | ForEach-Object { $_.Text } | Select-Object -Unique) }
 }
 
 # The rules for the network team: every name that failed on the way, each rule once.
-$WallCauses = 'wall-drop', 'wall-refuse', 'wall-name', 'wall-part', 'blocked-page', 'no-answer', 'inspect', 'proxy-refuse', 'dns-name'
-$NeedShort = [ordered]@{ register = 'registration'; note = 'registration (only a warning)'; deploy = 'deployment'; later = 'running cluster' }
+$WallCauses = 'wall-drop', 'wall-refuse', 'wall-name', 'wall-part', 'blocked-page', 'no-answer', 'inspect', 'proxy-refuse'
+$NeedShort = [ordered]@{ register = 'registration'; note = 'registration (only a warning)'; deploy = 'deployment'; later = 'running cluster'
+    seen = 'seen on a running cluster'; asked = 'you asked for it' }
 function Get-RuleRow($Rows) {
     foreach ($g in @($Rows | Group-Object { "$($_.Address.Rule)|$($_.Address.Port)" })) {
         $first = $g.Group[0]
@@ -1403,6 +2759,13 @@ function Show-Result($Problems, $Rules) {
         $many = if ($Rules.Count -eq 1) { '1 rule' } else { "$($Rules.Count) rules" }
         Write-Say "For the network team, ${many}: Rules-To-Ask-For.txt is a text for a mail, Rules-To-Ask-For.csv is a table."
     }
+    $lost = @($Tested | Where-Object { $_.State -eq 'FAIL' -and $_.Cause -like 'dns-*' }).Count
+    if ($lost) { Write-Say "DNS gives no right address for $lost of the addresses, so the way to them is not tested. Test again when DNS is repaired." }
+    if (Test-DnsAsk) {
+        Write-Host ''
+        Write-Say 'For the DNS team: DNS-To-Ask-For.txt is a text for a mail. It says where each name breaks, how to see it, and how to repair it.'
+    }
+    if ($NameItems.Count) { Write-Say "The whole list of what must be looked up: DNS-Names.txt ($($NameItems.Count) names, and the domains behind them)." }
 }
 function Show-Problem($Problem) {
     Write-Host ''
@@ -1424,7 +2787,6 @@ function Get-RuleText($Rules) {
     ''
     'Allow them by name, not by single IP addresses: Azure changes the addresses all the time.'
     'Switch TLS inspection (HTTPS inspection) off for these names. Azure Local does not support it.'
-    if (@($Rules | Where-Object { $_.Seen -match 'DNS' }).Count) { 'Some of the names are not known in DNS. The DNS servers of the node must resolve them.' }
     "Microsoft's list: https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements"
 }
 
@@ -1444,6 +2806,7 @@ function Save-Report([string]$Place, $Problems, $Rules) {
         Set-Content -LiteralPath (Join-Path $Place 'Rules-To-Ask-For.txt') -Value @(Get-RuleText $Rules) -Encoding UTF8
     }
     Save-Table @(Get-AllRule | Select-Object From, To, Port, Protocol, NeededFor, NoTlsInspection) (Join-Path $Place 'All-Rules-East-US.csv')
+    try { Save-NameFiles $Place } catch { Write-Say "The files of part 2 (DNS) could not be written: $(Get-ErrorText $_)" }
     Set-Content -LiteralPath (Join-Path $Place 'Connectivity-Report.html') -Value (Get-Page $Problems $Rules $rows) -Encoding UTF8
 }
 function Save-Table($Rows, [string]$File) { Set-Content -LiteralPath $File -Value @($Rows | ConvertTo-Csv @NoType) -Encoding UTF8 }
@@ -1452,7 +2815,8 @@ if ($PSVersionTable.PSVersion.Major -lt 6) { $NoType.NoTypeInformation = $true }
 
 # The report as one web page. Every text goes through Get-Safe, so that nothing in it can act as HTML.
 function Get-Safe([string]$Text) { return [System.Net.WebUtility]::HtmlEncode($Text) }
-$ColumnText = @{ NeededFor = 'Needed for'; Seen = 'What was seen'; What = 'What was seen'; To = 'Allow'; Tls = 'TLS'; Certificate = 'Certificate made by' }
+$ColumnText = @{ NeededFor = 'Needed for'; Seen = 'What was seen'; What = 'What was seen'; To = 'Allow'; Tls = 'TLS'; Certificate = 'Certificate made by'
+    BreaksAt = 'Breaks at'; HeldBy = 'Held by' }
 function Get-Table($Rows, [string[]]$Columns) {
     $head = @($Columns | ForEach-Object { "<th>$(Get-Safe $(if ($ColumnText[$_]) { $ColumnText[$_] } else { $_ }))</th>" }) -join ''
     $body = @(foreach ($r in $Rows) {
@@ -1482,6 +2846,7 @@ function Get-Page($Problems, $Rules, $Rows) {
         $page += "<h2>Rules to ask for</h2><p>From $from. Allow them by name, without TLS inspection.</p>"
         $page += Get-Table $Rules @('To', 'Port', 'Protocol', 'NeededFor', 'Seen')
     }
+    try { $page += Get-NamePage } catch { $page += "<h2>DNS</h2><p>This part of the report could not be made: $(Get-Safe (Get-ErrorText $_))</p>" }
     $found = @($Findings | Where-Object { $_.Part -notin 5, 6 -or -not $_.Item } | Select-Object @{ n = 'Result'; e = { $_.State } }, Part, Text)
     $page += '<h2>What the parts found</h2>', (Get-Table $found @('Result', 'Part', 'Text'))
     if ($Rows.Count) {
@@ -1490,9 +2855,21 @@ function Get-Page($Problems, $Rules, $Rows) {
         $page += "<h2>All $($Rows.Count) addresses, $bad blocked</h2>"
         $page += Get-Table $sorted @('Result', 'Name', 'Port', 'What', 'NeededFor', 'Addresses', 'Tls', 'Certificate')
     }
-    $page += '<p class="small">Made by Test-AzLocalConnectivity.ps1 1.0.0. This page holds names and addresses of your network, and lines from the log ' +
+    $page += '<p class="small">Made by Test-AzLocalConnectivity.ps1 1.1.0. This page holds names and addresses of your network, and lines from the log ' +
         'of the Arc agent. Screen.log also holds the name of your account. Read them before you send them to somebody.</p></body></html>'
     return ($page -join "`n")
+}
+# The names that fail, with one column for every DNS server.
+function Get-NamePage {
+    if (-not $NameItems.Count) { return }
+    $servers = @(Get-TestedServer)
+    $bad = @(Get-NameTable | Where-Object { $_.Result -ne 'OK' } | Sort-Object { @('FAIL', 'NOTE').IndexOf($_.Result) })
+    $safe = Get-Safe (@($servers | Where-Object { $_ -notin $NameDead }) -join ', ')
+    $dead = if ($NameDead.Count) { "<p class=""bad"">Not one name has an address on: $(Get-Safe ($NameDead -join ', ')).</p>" }
+    if (-not $bad.Count) { return "<h2>DNS</h2>$dead<p>All $($NameItems.Count) names have a right address on: $safe.</p>" }
+    "<h2>DNS: $($bad.Count) of $($NameItems.Count) names without a right address</h2>$dead<p>One column for every DNS server. The text for the DNS team is " +
+    'in DNS-To-Ask-For.txt, the whole list of names in DNS-Names.txt.</p>'
+    Get-Table $bad (@('Result', 'Name') + $servers + @('BreaksAt', 'Zone', 'HeldBy'))
 }
 $PageStyle = @'
 body{font:15px/1.5 "Segoe UI",system-ui,sans-serif;margin:32px auto;max-width:1180px;padding:0 20px;color:#1d2733;background:#fff}
@@ -1509,7 +2886,7 @@ tr.fail td:first-child{color:#a4161a;font-weight:600}tr.note td:first-child{colo
 #region START =========================================================================================================
 $PartText = @{
     1 = 'This node', 'Has the node an address and a gateway that answers, and does it block anything itself?'
-    2 = 'Names (DNS)', 'Does every DNS server of this node answer, and are the answers right?'
+    2 = 'Names (DNS)', 'Does every DNS server give a right address for every name? If not: which zone or which server is the reason?'
     3 = 'Clock', 'Azure refuses a node with a wrong clock.'
     4 = 'Proxy and TLS', 'Is a proxy set, everywhere the same, and does it answer? Is TLS 1.2 on?'
     5 = 'Azure, region East US', 'Tests every address that Azure Local needs: name, port, proxy, encryption, certificate, answer.'
@@ -1532,25 +2909,41 @@ function Invoke-AllParts {
 function Start-Test {
     $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     $script:IsAdmin = $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($Loose) {
+        Write-Marked 'STOP  ' 'A list has a comma between its parts, and no space: -DnsServer 10.0.0.1,10.0.0.2 or -Part 2,5.' Red
+        return 2
+    }
     if ($script:Way -and $script:Way -notmatch '^http://[^/:]+:\d+/?$') {
-        Write-Marked 'STOP  ' "-Proxy must look like http://proxy.contoso.com:8080. Azure Local takes no proxy with https:// and none with a password." Red
+        Write-Marked 'STOP  ' ("-Proxy must look like http://proxy.contoso.com:8080, not: $(Hide-Secret $script:Way). Azure Local takes no proxy with " +
+            'https:// and none with a password. When you gave no proxy: a list such as -DnsServer 10.0.0.1,10.0.0.2 has a comma between ' +
+            'its parts, and no space.') Red
         return 2
     }
     if (-not $Chosen.Count -or @($Chosen | Where-Object { "$_" -notmatch '^[1-8]$' }).Count) {
         Write-Marked 'STOP  ' '-Part takes numbers from 1 to 8, such as -Part 5 or -Part 2,5.' Red
         return 2
     }
+    $wrong = Get-WrongName
+    if ($wrong) { Write-Marked 'STOP  ' $wrong Red; return 2 }
+    $script:DnsServer = @($DnsServer | ForEach-Object { Get-PlainIp $_ } | Select-Object -Unique)
+    # A folder without its drive: some commands would look for it in another place than PowerShell does.
+    try { $script:Folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder) } catch { $null = $_ }
     if ($ArcGateway -and $ArcGateway -notmatch '^https://') { $script:ArcGateway = "https://$ArcGateway" }
     $place = Join-Path $Folder "$env:COMPUTERNAME-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss'))"
-    try { $null = New-Item -ItemType Directory -Path $place -Force } catch { $null = $_ }
+    # Two runs can start in the same second, such as one for every DNS server. Each gets a folder of its own.
+    foreach ($p in $place, "$place-$PID") { try { $null = New-Item -ItemType Directory -Path $p; $place = $p; break } catch { $null = $_ } }
     if (-not (Test-Path -LiteralPath $place -PathType Container)) {
         Write-Marked 'STOP  ' "The folder for the report cannot be made: $place. Give another one with -Folder." Red
         return 2
     }
+    $script:Place = $place
+    $script:NameRows = @(); $script:NameItems = @(); $script:NameDead = @(); $script:NameBlind = @(); $script:Caught = $false
+    $Outside.Clear(); $OutShut.Clear()
     try { $null = Start-Transcript -Path (Join-Path $place 'Screen.log') } catch { $null = $_ }
     try {
-        Write-Head "Test-AzLocalConnectivity 1.0.0: $env:COMPUTERNAME, region East US"
-        Write-Say 'This test changes nothing on the node.'
+        Write-Head "Test-AzLocalConnectivity 1.1.0: $env:COMPUTERNAME, region East US"
+        if ($Fix) { Write-Say 'With -Fix, part 2 can change the DNS settings of this node. It asks before each change.' }
+        else { Write-Say 'This test changes nothing on the node.' }
         # The address of the node and its proxy are needed by every part, also when parts 1 and 4 do not run.
         if ($Chosen -notcontains '1') { Set-FromAddress }
         if (-not $script:Way) { Set-WayFromNode }
@@ -1566,6 +2959,38 @@ function Start-Test {
     finally { try { $null = Stop-Transcript } catch { $null = $_ } }
     if (@($problems | Where-Object { $_.Hard }).Count) { return 1 }
     return 0
+}
+# What was given for part 2, before anything is asked. A wrong name or address would look like a fault of the DNS server.
+function Get-WrongName {
+    $ip = $null
+    if ($Unknown) { return "This script has no parameter $Unknown. All of them: Get-Help .\Test-AzLocalConnectivity.ps1 -Detailed" }
+    $name = '^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$'
+    # Windows reads 010.0.0.1 as 8.0.0.1, and 10.1 as 10.0.0.1. Nobody means that.
+    $four = '^(\d|[1-9]\d{1,2})(\.(\d|[1-9]\d{1,2})){3}$'
+    foreach ($s in $DnsServer) {
+        if (-not [System.Net.IPAddress]::TryParse($s, [ref]$ip) -or ($s -notmatch ':' -and $s -notmatch $four)) {
+            return "-DnsServer takes addresses such as 10.0.0.1, not: $s"
+        }
+    }
+    foreach ($n in $ExtraName) {
+        if ($n -notmatch $name -or $n -notmatch '\.' -or [System.Net.IPAddress]::TryParse($n, [ref]$ip)) {
+            return "-ExtraName takes whole names such as updates.contoso.com, not: $n"
+        }
+    }
+    if ($Domain -and $Domain -notmatch $name) { return "-Domain takes the name of your domain, such as contoso.com, not: $Domain" }
+    if ($ClusterName -and $ClusterName -notmatch '^[a-z0-9][a-z0-9-]{0,14}$') {
+        return "-ClusterName takes a name of up to 15 letters and digits, not: $ClusterName"
+    }
+    if ($Chosen -notcontains '2' -and ($DnsServer.Count -or $ExtraName.Count -or $ClusterName -or $WatchMinutes -or $Fix)) {
+        return '-DnsServer, -ExtraName, -ClusterName, -WatchMinutes and -Fix belong to part 2. Add it, such as -Part 2.'
+    }
+    return ''
+}
+# An address in its usual form. A public DNS server is known as one, however its address was typed.
+function Get-PlainIp([string]$Text) {
+    $ip = [System.Net.IPAddress]::Parse($Text)
+    if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+    return "$ip"
 }
 function Set-FromAddress {
     $way = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 @Quiet | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })[0]

@@ -20,7 +20,7 @@ Invoke-Whole
 $titles = @([regex]::Matches($Screen, '(?m)^\s+\d+\. +(.+)$') | ForEach-Object { $_.Groups[1].Value })
 Check 'W-03' 'a bad firewall: four causes, in the order in which they are solved' (($titles -join '|') -eq (@('dns-name', 'inspect', 'wall-drop', 'wall-name' | ForEach-Object { $Causes[$_].Title }) -join '|')) ($titles -join ' | ')
 $rules = @(Import-Csv (Join-Path $Dir 'Rules-To-Ask-For.csv'))
-Check 'W-04' 'the rules: each one once, and the wide rule instead of single names' (@($rules | Where-Object { $_.To -eq '*.his.arc.azure.com' }).Count -eq 1 -and @($rules | Where-Object { $_.To -eq '*.data.mcr.microsoft.com' }).Count -eq 1 -and $rules.Count -eq 7) (@($rules | ForEach-Object { $_.To }) -join ' ')
+Check 'W-04' 'the rules: each one once, the wide rule instead of single names, and none for a name that DNS does not give' (@($rules | Where-Object { $_.To -eq '*.his.arc.azure.com' }).Count -eq 1 -and @($rules | Where-Object { $_.To -eq '*.data.mcr.microsoft.com' }).Count -eq 1 -and $rules.Count -eq 6 -and $Screen -match 'DNS gives no right address for 1 of') (@($rules | ForEach-Object { $_.To }) -join ' ')
 $text = Get-Content -LiteralPath (Join-Path $Dir 'Rules-To-Ask-For.txt') -Raw
 Check 'W-05' 'the text for the network team names the node, the rules and the inspection' ($text.Contains("address $script:From.") -and $text -match 'hciarcvmscontainerregistry\.azurecr\.io' -and $text -match 'TLS inspection') $text
 $html = Get-Content -LiteralPath (Join-Path $Dir 'Connectivity-Report.html') -Raw
@@ -51,8 +51,18 @@ $said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 4,1 -Folder 
 Check 'W-11' 'two parts, started with -File' ($LASTEXITCODE -in 0, 1 -and @([regex]::Matches($said, '== PART')).Count -eq 2 -and $said -match 'PART 1 of 8[\s\S]*PART 4 of 8') "$LASTEXITCODE $said"
 $said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 9 -Folder $out 2>&1 | Out-String
 Check 'W-12' 'a part that does not exist: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +-Part takes numbers') "$LASTEXITCODE $said"
-$said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -Proxy proxy.contoso.com -Folder $out 2>&1 | Out-String
-Check 'W-13' 'a proxy in a wrong form: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +-Proxy must look like') "$LASTEXITCODE $said"
+$said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -Proxy http://me:my-secret@proxy.contoso.com:8080 -Folder $out 2>&1 | Out-String
+Check 'W-13' 'a proxy in a wrong form: one clear line and the end number 2, and its password is not shown' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +-Proxy must look like' -and $said -match 'not:\s+proxy\.contoso\.com:8080|not:\s+http://proxy\.contoso\.com:8080' -and $said -notmatch 'my-secret') "$LASTEXITCODE $said"
 $file = Join-Path $temp 'a-file'; Set-Content -LiteralPath $file -Value 'x'
 $said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -Folder "$file\sub" 2>&1 | Out-String
 Check 'W-14' 'a folder that cannot be made: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +The folder for the report') "$LASTEXITCODE $said"
+$said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 1 -DnsServers 10.0.0.1 -Folder $out 2>&1 | Out-String
+Check 'W-16' 'a parameter that does not exist: one clear line and the end number 2' ($LASTEXITCODE -eq 2 -and $said -match 'STOP +This script has no parameter -DnsServers') "$LASTEXITCODE $said"
+$said = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 2 -DnsServer '10.0.0.1,' '10.0.0.2' -Folder $out 2>&1 | Out-String; $first = $LASTEXITCODE
+$more = & $exe -NoProfile -ExecutionPolicy Bypass -File $tool -Part 2 -DnsServer '10.0.0.1' '10.0.0.2' -Folder $out 2>&1 | Out-String
+Check 'W-18' 'a list with a space in it: one clear line and the end number 2' ($first -eq 2 -and $LASTEXITCODE -eq 2 -and $said -match 'STOP +A list has a comma between its parts, and no space' -and ($more -replace '\s+', ' ') -match 'not: 10\.0\.0\.2\..*has a comma between its parts, and no space') "$first $said $LASTEXITCODE $more"
+Push-Location $temp; $wasOut = $Folder; $Folder = 'near'; $Chosen = , 1; $null = Start-Test 6>$null; Pop-Location; $said = "$script:Place"; $Folder = $wasOut
+Check 'W-19' 'a folder without its drive lies where PowerShell stands' ($said -like "$((Get-Item -LiteralPath $temp).FullName)\near\*" -and (Test-Path -LiteralPath (Join-Path $said 'Connectivity-Report.html'))) $said
+foreach ($i in 0..3) { $null = New-Item -ItemType Directory -Path (Join-Path $out "$env:COMPUTERNAME-$([DateTime]::Now.AddSeconds($i).ToString('yyyyMMdd-HHmmss'))") -Force }
+$Chosen = , 1; $null = Start-Test 6>$null
+Check 'W-17' 'two runs in the same second write into two folders' (Test-Path -Path (Join-Path $out "*-$PID\Connectivity-Report.html")) "$(@(Get-ChildItem $out).Name)"

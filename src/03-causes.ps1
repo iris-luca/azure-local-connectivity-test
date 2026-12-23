@@ -12,17 +12,60 @@ $Causes = [ordered]@{
     'node-hosts'   = @{ Title = 'The hosts file of this node changes names'; Who = 'You'
         Means = 'An entry in the hosts file wins over DNS. An old address there leads to the wrong place.'
         Do = 'Take the lines out of C:\Windows\System32\drivers\etc\hosts.' }
+    'dns-set'      = @{ Title = 'The DNS settings of this node are not right'; Who = 'You'
+        Means = 'Every node needs the same DNS servers, on the network port with the gateway. Each of them must know your domain and the internet.'
+        Do = 'Put them right before the deployment. Microsoft does not support a change of the DNS servers after it. -Fix helps on this node.' }
     'dns-dead'     = @{ Title = 'A DNS server does not answer'; Who = 'The team for DNS or the firewall'
         Means = 'The registration wants an answer from every DNS server that is set on the node. One silent server is enough to stop it.'
-        Do = 'Allow port 53 (UDP and TCP) from this node to the DNS server, or take the dead server out of the settings of the network port.' }
+        Do = 'Allow port 53 (UDP and TCP) to this server, or take the dead server out: of the settings of the network port, or, on a DNS server, ' +
+            'of its forwarders.' }
+    'dns-refuse'   = @{ Title = 'A DNS server does not look up names of the internet for this node'; Who = 'The team for DNS'
+        Means = 'It answers only for its own zones, or only for certain computers.'
+        Do = 'Let this node ask it for every name (recursion), and give the server forwarders. The commands are in DNS-To-Ask-For.txt.' }
+    'dns-zone'     = @{ Title = 'A private DNS zone hides names'; Who = 'The team for DNS or Azure'
+        Means = 'Your DNS holds a zone of its own for these names, and they are missing in it. So it says "no such name" and does not ask the ' +
+            'internet. Such a zone is often made for a private link. Azure Local does not support a private link for Azure Arc.'
+        Do = 'Best: DNS servers without private zones for Azure Arc for the nodes. Decide this before the deployment, because they cannot be ' +
+            'changed after it. DNS-To-Ask-For.txt names the zone, who holds it, and the other ways to repair it.' }
+    'dns-private'  = @{ Title = 'DNS gives a private address for a public name'; Who = 'The team for DNS or Azure'
+        Means = 'A private endpoint is in use for this name. Azure Local does not support an Azure Arc private link scope: the names of ' +
+            'Azure Arc must have public addresses.'
+        Do = 'Take the private DNS zones for Azure Arc away for this node: privatelink.his.arc.azure.com, ' +
+            'privatelink.guestconfiguration.azure.com, privatelink.dp.kubernetesconfiguration.azure.com.' }
+    'dns-sink'     = @{ Title = 'A DNS filter leads names nowhere'; Who = 'The team for the DNS filter or the firewall'
+        Means = 'The DNS server gives the address of a filter, or one that leads nowhere, in place of the right one.'
+        Do = 'Let these names through in the filter, and the domains behind them too. They stand in part 2 of DNS-Names.txt.' }
+    'dns-fail'     = @{ Title = 'A DNS server gives no useful answer'; Who = 'The team for DNS'
+        Means = 'The server works, but it cannot find out names. One of its forwarders does not answer, or a filter stops the question.'
+        Do = 'Send DNS-To-Ask-For.txt to this team. It holds the commands that show which forwarder fails.' }
+    'dns-tcp'      = @{ Title = 'DNS does not work over TCP'; Who = 'The team for DNS or the firewall'
+        Means = 'Most answers fit into UDP. A long one needs TCP as well, and that is blocked.'
+        Do = 'Allow port 53 over TCP too, from this node to its DNS servers.' }
     'dns-name'     = @{ Title = 'DNS does not know names of Microsoft'; Who = 'The team for DNS'
-        Means = 'The DNS server answers, but not with an address. It does not forward to the internet, or a DNS filter hides the name.'
-        Do = 'Let the DNS servers resolve these names. After the change, run Clear-DnsClientCache on this node and test again.' }
-    'dns-private'  = @{ Title = 'DNS gives a private or an empty address for a public name'; Who = 'The team for DNS or Azure'
-        Means = 'Either a DNS filter leads the name nowhere, or a private endpoint is in use. Azure Local does not support an ' +
-            'Azure Arc private link scope: the names of Azure Arc must have public addresses.'
-        Do = 'Take the private DNS zones for Azure Arc away for this node (privatelink.his.arc.azure.com, ' +
-            'privatelink.guestconfiguration.azure.com, privatelink.dp.kubernetesconfiguration.azure.com), or the names out of the DNS filter.' }
+        Means = 'The DNS server answers, but not with an address. A DNS filter hides the name, or the server remembers an old answer.'
+        Do = 'Let the DNS servers look up these names. Where it breaks stands in DNS-To-Ask-For.txt: part 2 of this script writes it.' }
+    'dns-flap'     = @{ Title = 'DNS gives an address only sometimes'; Who = 'The team for DNS'
+        Means = 'The same question to the same server brings an address one time and none the next time. Often the server has several ' +
+            'forwarders, and one of them does not know the name.'
+        Do = 'Test every forwarder alone: the commands are in DNS-To-Ask-For.txt. -Part 2 -WatchMinutes 30 shows how often it happens.' }
+    'dns-caught'   = @{ Title = 'Another device answers the DNS questions'; Who = 'The team for the firewall'
+        Means = 'The questions of this node may never reach its DNS servers: a device on the way answers them. A repair on the DNS server ' +
+            'then has no effect here.'
+        Do = 'Look for a DNS proxy, a DNS filter or "transparent DNS" in the firewall, and let the questions of this node through.' }
+    'dns-client'   = @{ Title = 'Windows on this node finds other answers than its DNS servers give'; Who = 'You'
+        Means = 'Before Windows asks a DNS server, it looks into its own memory, into the hosts file and into its rules (NRPT).'
+        Do = 'Run Clear-DnsClientCache and test again, or use -Fix. If it stays, look into the hosts file and at Get-DnsClientNrptPolicy -Effective.' }
+    'dns-domain'   = @{ Title = 'DNS does not know your own domain'; Who = 'The team for DNS'
+        Means = 'The check before the deployment asks every DNS server for your domain, and the nodes must find the domain controllers. One ' +
+            'server that does not know it is enough to stop the deployment.'
+        Do = 'Use only DNS servers that know your domain, or forward the domain from the others to a server that knows it.' }
+    'dns-own'      = @{ Title = 'An old DNS entry for a node or the cluster is in the way'; Who = 'The team for DNS'
+        Means = 'The deployment writes the entries for the cluster itself. It cannot write over an entry that somebody else made.'
+        Do = 'Take the old entry (A) out of the zone of your domain, or let it show the right address.' }
+    'dns-gone'     = @{ Title = 'A name does not exist, in public DNS neither'; Who = 'You'
+        Means = 'Nobody knows this name now. When it is a key vault or a storage account of your own, it is not made yet, or its name is ' +
+            'written wrong. When it is a name of Microsoft, Microsoft has taken it away, and that is no fault of yours.'
+        Do = 'Check the name that you gave to the script. For a name of Microsoft there is nothing to do.' }
     'clock'        = @{ Title = 'The clock of this node is wrong'; Who = 'You'
         Means = 'Sign-ins and certificates hold for a certain time. With a wrong clock, Azure and the domain refuse them.'
         Do = 'Set a time server that this node reaches: w32tm /config /manualpeerlist:"<server>,0x8" ' +
@@ -121,8 +164,12 @@ function Get-ShortName([string]$Subject) {
 # What came back for one address, as state, cause and text.
 function Get-Verdict($Address, $Probe) {
     $hit = { param($State, $Cause, $Text) @{ State = $State; Cause = $Cause; Text = $Text } }
+    # Behind the address of a DNS filter, whoever answers is not Microsoft.
+    if (-not $Probe.Proxy -and $Probe.Ips.Count -and -not @($Probe.Ips | Where-Object { $_ -notmatch $FilterIp }).Count) {
+        return (& $hit 'FAIL' 'dns-sink' "DNS gives the address $($Probe.Ips[0]). It belongs to a filter, or it leads nowhere")
+    }
     switch ($Probe.Step) {
-        'name' { return (Get-NameVerdict $Probe $hit) }
+        'name' { return (Get-NameVerdict $Address $Probe $hit) }
         'port' { return (Get-PortVerdict $Probe $hit) }
         'proxy' { return (Get-ProxyVerdict $Probe $hit) }
         'tls' { return (Get-TlsVerdict $Probe $hit) }
@@ -147,9 +194,17 @@ function Get-Verdict($Address, $Probe) {
     if ($Probe.Step -eq 'answer') { return (& $hit 'FAIL' 'no-answer' "connected, but no answer: $($Probe.Error)") }
     return (Get-AnswerVerdict $Address $Probe $hit)
 }
-function Get-NameVerdict($Probe, $hit) {
+# Part 2 has asked every DNS server itself, so it knows the reason. Without part 2, only the fact is known.
+function Get-NameVerdict($Address, $Probe, $hit) {
     if ($Probe.Proxy) { return (& $hit 'FAIL' 'proxy-down' "the name of the proxy is not known: $($Probe.Error)") }
-    if ($Probe.Code -eq 'TimedOut' -or $Probe.Code -eq 'TryAgain') { return (& $hit 'FAIL' 'dns-dead' 'DNS gave no answer') }
+    $rows = @($NameRows | Where-Object { $_.Name -eq $Address.Name })
+    $bad = @($rows | Where-Object { $_.State -ne 'OK' } | Sort-Object State)[0]
+    if ($bad.Cause -eq 'dns-gone') { return (& $hit 'NOTE' 'dns-gone' $bad.Why) }
+    if ($bad) { return (& $hit 'FAIL' $bad.Cause "no address. DNS server $($bad.Server): $($bad.Why)") }
+    # Such a server is there, so nobody is to look for a closed port 53.
+    if (-not $rows.Count -and $NameBlind.Count) { return (& $hit 'FAIL' 'dns-fail' "no address. DNS server $($NameBlind[0]) finds out no name of Azure") }
+    if ($Probe.Code -in 'TimedOut', 'TryAgain') { return (& $hit 'FAIL' 'dns-dead' 'DNS gave no answer') }
+    if ($rows.Count) { return (& $hit 'FAIL' 'dns-client' 'the DNS servers know this name, but Windows on this node does not find it') }
     return (& $hit 'FAIL' 'dns-name' 'DNS does not know this name')
 }
 function Get-PortVerdict($Probe, $hit) {

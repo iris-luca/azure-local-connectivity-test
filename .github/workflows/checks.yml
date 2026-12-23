@@ -7,16 +7,24 @@ on:
 permissions:
   contents: read
 jobs:
-  checks:
+  built:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: The built script fits src/
         run: python build.py --check
-      - name: The checks in Windows PowerShell 5.1
+  checks:
+    # Eight computers at the same time: each set of checks in Windows PowerShell 5.1 and in PowerShell 7
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [net, dns, run, fix]
+        shell: [powershell, pwsh]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The checks "${{ matrix.set }}" in ${{ matrix.shell }}
         shell: cmd
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\Run-Checks.ps1
-      - name: The checks in PowerShell 7
-        shell: cmd
-        run: pwsh -NoProfile -File tests\Run-Checks.ps1
+        run: ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File tests\Run-Checks.ps1 -Which ${{ matrix.set }}

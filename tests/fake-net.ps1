@@ -1,8 +1,9 @@
 # A small network inside this computer, for the checks: servers that behave like Azure, like a firewall that cuts, like a
 # device that opens the encryption, and like a proxy. Everything listens on addresses 127.x.x.x only.
+. (Join-Path (Split-Path -Parent $PSCommandPath) 'fake-dns.ps1')
 $more = @{}
 if ($PSVersionTable.PSVersion.Major -ge 6) { $more.CompilerOptions = '-nowarn:SYSLIB0057' }
-Add-Type @more -TypeDefinition @'
+Add-Type @more -TypeDefinition (@'
 using System; using System.Collections.Generic; using System.IO; using System.Net; using System.Net.Security; using System.Net.Sockets;
 using System.Security.Authentication; using System.Security.Cryptography; using System.Security.Cryptography.X509Certificates;
 using System.Text; using System.Text.RegularExpressions; using System.Threading; using System.Threading.Tasks;
@@ -62,6 +63,12 @@ public class FakeServer : IDisposable {
             lock (Seen) Seen.Add(head.Split('\r')[0]);
             if (mode == "mute") { while (s.Read(b, 0, b.Length) > 0) { } return; }
             string page = Answer; var host = Regex.Match(head, "(?im)^Host: ([^\r:]+)").Groups[1].Value;
+            var dns = Regex.Match(head, "^GET /dns-query\\?dns=([A-Za-z0-9_-]+)");
+            if (dns.Success) {                                       // a public DNS server, asked over HTTPS
+                var q = dns.Groups[1].Value.Replace('-', '+').Replace('_', '/'); while (q.Length % 4 != 0) q += "=";
+                var said = Latin.GetString(new FakeNames().Reply(Convert.FromBase64String(q), true));
+                Write(s, "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: " + said.Length + "\r\n\r\n" + said); return;
+            }
             foreach (var p in Pages) if (Regex.IsMatch(host + head.Split(' ')[1], p.Key)) { page = p.Value; break; }
             Write(s, page);
             if (mode == "stay") { while (s.Read(b, 0, b.Length) > 0) { } }
@@ -98,7 +105,7 @@ public static class FakeCert {
         }
     }
 }
-'@ -ReferencedAssemblies $(if ($PSVersionTable.PSVersion.Major -ge 6) {
+'@ + "`n" + $FakeDnsCode) -ReferencedAssemblies $(if ($PSVersionTable.PSVersion.Major -ge 6) {
         'System.Net.Sockets', 'System.Net.Security', 'System.Net.Primitives', 'System.Net.NameResolution', 'System.Security.Cryptography.X509Certificates', 'System.Security.Cryptography.Algorithms',
         'System.Security.Cryptography.Primitives', 'System.Security.Cryptography', 'System.Collections', 'System.Threading', 'System.Threading.Thread', 'System.Threading.Tasks', 'System.Text.RegularExpressions',
         'System.Linq', 'System.Runtime', 'System.ComponentModel.Primitives', 'System.Private.CoreLib', 'Microsoft.Win32.Primitives', 'netstandard'

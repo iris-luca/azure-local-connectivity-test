@@ -1,0 +1,670 @@
+﻿WHAT AN AZURE LOCAL NODE MUST BE ABLE TO LOOK UP IN DNS, REGION EAST US
+Made by Test-AzLocalConnectivity.ps1 1.1.0 on 2026-12-23 18:52 UTC.
+
+1. THE NAMES (86). Every DNS server of every node must give an address for each of them.
+
+   registration:
+      adhs.events.data.microsoft.com
+      agentserviceapi.guestconfiguration.azure.com
+      arcplatformcliextprod.blob.core.windows.net
+      arcplatformcliextprod.z13.web.core.windows.net
+      azgnrelay-eastus-l1.servicebus.windows.net
+      azurearcfork8s.azurecr.io
+      azurearcfork8sdev.azurecr.io
+      azurestackreleases.download.prss.microsoft.com
+      billing.platform.edge.azure.com
+      crl.microsoft.com
+      dp.stackhci.azure.com
+      eastus.dp.kubernetesconfiguration.azure.com
+      eastus.dp.prod.appliances.azure.com
+      eastus.login.microsoft.com
+      eastus2-gas.guestconfiguration.azure.com
+      eastus-gas.guestconfiguration.azure.com
+      ecpacr.azurecr.io
+      eus.his.arc.azure.com
+      gbl.his.arc.azure.com
+      gcs.prod.monitoring.core.windows.net
+      global.prod.microsoftmetrics.com
+      graph.microsoft.com
+      graph.windows.net
+      guestnotificationservice.azure.com
+      hciarcvmscontainerregistry.azurecr.io
+      hciarcvmsstorage.z13.web.core.windows.net
+      kvamanagementoperator.azurecr.io
+      licensing.platform.edge.azure.com
+      linuxgeneva-microsoft.azurecr.io
+      login.microsoft.com
+      login.microsoftonline.com
+      login.windows.net
+      management.azure.com
+      mcr.microsoft.com
+      microsoft.com
+      msk8s.api.cdp.microsoft.com
+      msk8s.sb.tlu.dl.delivery.mp.microsoft.com
+      northamerica-ats.his.arc.azure.com
+      ocsp.digicert.com
+      ocsp2.globalsign.com
+      oneocsp.microsoft.com
+      packages.microsoft.com
+      pas.windows.net
+      portal.azure.com
+      prod5.prod.hot.ingestion.msftcloudes.com
+      prod5.prod.microsoftmetrics.com
+      s.symcd.com
+      settings-win.data.microsoft.com
+      sts.windows.net
+      ts-crl.ws.symantec.com
+      ts-ocsp.ws.symantec.com
+      v20.events.data.microsoft.com
+      westus.data.mcr.microsoft.com
+      www.powershellgallery.com
+
+   registration (only a warning):
+      aka.ms
+      azurestackhci.azurefd.net
+      azurewatsonanalysis-prod.core.windows.net
+      download.microsoft.com
+      edgesupprd.trafficmanager.net
+      fe3cr.delivery.mp.microsoft.com
+      geo.prod.do.dsp.mp.microsoft.com
+      go.microsoft.com
+      hybridaksstorage.z13.web.core.windows.net
+      www.microsoft.com
+
+   deployment:
+      aszk8snetworking.azurecr.io
+      crl3.digicert.com
+      crl4.digicert.com
+      ctldl.windowsupdate.com
+      dc.services.visualstudio.com
+      eastus.data.mcr.microsoft.com
+      eastus-shared.prod.warm.ingest.monitor.core.windows.net
+      hybridaks.azurecr.io
+      k8connecthelm.azureedge.net
+      k8sconnectcsp.azureedge.net
+      northeurope.data.mcr.microsoft.com
+      ocsp.globalsign.com
+      qos.prod.warm.ingest.monitor.core.windows.net
+      time.windows.com
+      westeurope.data.mcr.microsoft.com
+      westus-shared.prod.warm.ingest.monitor.core.windows.net
+      www.msftconnecttest.com
+
+   running cluster:
+      eastus.obo.arc.azure.com
+      eastus.service.waconazure.com
+
+   seen on a running cluster:
+      cdn.oneget.org
+      eastus-qos.prod.warm.ingest.monitor.core.windows.net
+      westus-mdm.prod.hot.ingest.monitor.core.windows.net
+
+   Azure gives the nodes more names below these at any time:
+      *.blob.core.windows.net
+      *.blob.storage.azure.net
+      *.data.mcr.microsoft.com
+      *.do.dsp.mp.microsoft.com
+      *.endpoint.security.microsoft.com
+      *.guestconfiguration.azure.com
+      *.guestnotificationservice.azure.com
+      *.his.arc.azure.com
+      *.login.microsoft.com
+      *.prod.do.dsp.mp.microsoft.com
+      *.prod.hot.ingest.monitor.core.windows.net
+      *.servicebus.windows.net
+      *.vault.azure.net
+      *.waconazure.com
+
+2. THE DOMAINS BEHIND THEM. Most names are an alias for other names, and Microsoft changes those at any time. So a DNS filter
+   must let through these domains, each with everything below it:
+      aka.ms
+      akadns.net
+      akahost.net
+      akamai.net
+      akamaiedge.net
+      akamaized.net
+      a-msedge.net
+      arc-msedge.net
+      arm-msedge.net
+      azcr.io
+      azure.com
+      azure.net
+      azurecr.io
+      azureedge.net
+      azurefd.net
+      azurewebsites.net
+      cloudapp.net
+      cloudflare.net
+      cloudfront.net
+      digicert.com
+      edgekey.net
+      edgesuite.net
+      fastly.net
+      fb-t-msedge.net
+      globalsign.com
+      globalsigncdn.com
+      impervadns.net
+      mcr-msedge.net
+      microsoft.com
+      microsoftmetrics.com
+      microsoftonline.com
+      msftcloudes.com
+      msftconnecttest.com
+      msidentity.com
+      oneget.org
+      p-dc-msedge.net
+      p-msedge.net
+      powershellgallery.com
+      symantec.com
+      symcd.com
+      tm-azurefd.net
+      t-msedge.net
+      trafficmanager.net
+      visualstudio.com
+      waconazure.com
+      windows.com
+      windows.net
+      windowsupdate.com
+
+3. PRIVATE ZONES HIDE NAMES. A DNS server that holds a zone answers for it alone. What is missing in the zone does not exist for
+   the nodes. Azure Local does not support an Azure Arc private link scope. So the DNS servers of the nodes must not hold these
+   zones, and must not forward them to a private DNS zone in Azure:
+      privatelink.his.arc.azure.com
+      privatelink.guestconfiguration.azure.com
+      privatelink.dp.kubernetesconfiguration.azure.com
+   Names of the list also lead into these. When your DNS holds one of them, look that nothing is missing in it:
+      privatelink.azure.com
+      privatelink.monitor.azure.com
+      privatelink.obo.arc.azure.com
+
+4. YOUR OWN DOMAIN. Every DNS server of the nodes must also know:
+      contoso.com                          the name of your domain itself (A)
+      _ldap._tcp.dc._msdcs.contoso.com     the domain controllers (SRV), and the address of each of them (A)
+   Old entries (A) for the names of the nodes and of the new cluster must be gone, or show the right address.
+
+5. THE WAY OF EVERY NAME, as it was on this day
+
+   login.microsoftonline.com
+      > login.mso.msidentity.com
+      > ak.privatelink.msidentity.com
+      > www.tm.a.prd.aadg.akadns.net
+      = 20.190.157.13, 20.190.157.2, 40.126.29.10, 40.126.29.13, 40.126.29.5, 20.190.157.3, 20.190.157.4, 40.126.29.7
+
+   login.windows.net
+      > a.privatelink.msidentity.com
+      > prda.aadg.msidentity.com
+      > www.tm.a.prd.aadg.akadns.net
+      = 20.190.157.0, 40.126.29.9, 40.126.29.11, 40.126.29.7, 40.126.29.8, 20.190.157.3, 20.190.157.4, 20.190.157.2
+
+   login.microsoft.com
+      > a.privatelink.msidentity.com
+      > prda.aadg.msidentity.com
+      > www.tm.a.prd.aadg.akadns.net
+      = 20.190.135.5, 20.190.135.17, 40.126.28.18, 20.190.135.7, 20.190.135.18, 20.190.135.6, 40.126.7.35, 20.190.135.19
+
+   eastus.login.microsoft.com
+      > eus.r.prd.aadg.msidentity.com
+      > est.tm.r.prd.aadg.akadns.net
+      = 20.190.151.2, 40.126.23.66, 40.126.23.134
+
+   sts.windows.net
+      > a.privatelink.msidentity.com
+      > prda.aadg.msidentity.com
+      > www.tm.a.prd.aadg.akadns.net
+      = 20.190.135.7, 20.190.135.2, 20.190.135.17, 40.126.28.19, 40.126.28.12, 20.190.135.4, 40.126.7.35, 40.126.28.20
+
+   pas.windows.net
+      > prdf.aadg.msidentity.com
+      > www.tm.f.prd.aadg.akadns.net
+      = 40.126.24.145, 20.190.152.23, 40.126.24.16, 20.190.152.80, 20.190.152.144
+
+   graph.microsoft.com
+      > ags.privatelink.msidentity.com
+      > www.tm.prd.ags.akadns.net
+      = 40.126.23.99, 40.126.23.96, 40.126.23.162, 40.126.23.42, 40.126.23.46, 20.190.151.33, 40.126.23.26, 20.190.151.101
+
+   graph.windows.net
+      > na.privatelink.msidentity.com
+      > prdf.aadg.msidentity.com
+      > www.tm.f.prd.aadg.akadns.net
+      = 20.190.152.23, 20.190.152.144, 40.126.24.16, 20.190.152.80, 40.126.24.145
+
+   management.azure.com
+      > management.privatelink.azure.com
+      > arm-frontdoor-edge-geo.trafficmanager.net
+      > edge-management-azure-com.arm-0001.arm-msedge.net
+      > arm-0001.arm-msedge.net
+      = 4.150.240.10
+
+   gbl.his.arc.azure.com
+      > gbl.privatelink.his.arc.azure.com
+      > gbl.his.hybridcompute.trafficmanager.net
+      > hcrpprodglobalafdendpoint-adf3d5h5c3hacre9.b01.azurefd.net
+      > mr-b01.tm-azurefd.net
+      = 150.171.109.117
+
+   eus.his.arc.azure.com
+      > eus.privatelink.his.arc.azure.com
+      > eus.his.hybridcompute.trafficmanager.net
+      > hcrpprodglobalafdendpoint-adf3d5h5c3hacre9.b01.azurefd.net
+      > mr-b01.tm-azurefd.net
+      = 150.171.109.117
+
+   northamerica-ats.his.arc.azure.com
+      > northamerica-ats.privatelink.his.arc.azure.com
+      > northamerica-ats-arc.trafficmanager.net
+      > hcrpprodglobalafdendpoint-adf3d5h5c3hacre9.b01.azurefd.net
+      > mr-b01.tm-azurefd.net
+      = 150.171.109.71
+
+   eastus-gas.guestconfiguration.azure.com
+      > eastus-gas.privatelink.guestconfiguration.azure.com
+      > afd-eus-guestagentsvc-prod.trafficmanager.net
+      > eus-gas-guestconfiguration-azure-com.arc-0001.arc-msedge.net
+      > arc-0001.arc-msedge.net
+      = 172.202.64.10, 172.202.65.10
+
+   eastus2-gas.guestconfiguration.azure.com
+      > eastus2-gas.privatelink.guestconfiguration.azure.com
+      > afd-eus2-guestagentsvc-prod.trafficmanager.net
+      > eus2-gas-guestconfiguration-azure-com.arc-0001.arc-msedge.net
+      > arc-0001.arc-msedge.net
+      = 172.202.64.10, 172.202.65.10
+
+   agentserviceapi.guestconfiguration.azure.com
+      > agentserviceapi.privatelink.guestconfiguration.azure.com
+      > afd-agentserviceapi.trafficmanager.net
+      > agentserviceapi.arc-0001.arc-msedge.net
+      > arc-0001.arc-msedge.net
+      = 172.202.64.10, 172.202.65.10
+
+   guestnotificationservice.azure.com
+      > azgnstm.trafficmanager.net
+      > gns-arc-hehzekexasgzhqbv.z15-frontdoor.azure.com
+      > dual.arc-0001.arc-msedge.net
+      > arc-0001.arc-msedge.net
+      = 172.202.64.10, 172.202.65.10
+
+   azgnrelay-eastus-l1.servicebus.windows.net
+      > ns-prod-dm2-012.centralus.cloudapp.azure.com
+      = 172.212.233.52
+
+   www.powershellgallery.com
+      > frontdoor-powershellgallery-cthqd0epb9c7c8fe.z01.azurefd.net
+      > mr-z01.tm-azurefd.net
+      = 150.171.109.71
+
+   portal.azure.com
+      > portal-prod-02-linkage.trafficmanager.net
+      > azureportal.z01.azurefd.net
+      > azurefd-p-prod.trafficmanager.net
+      > shed.s-part-0022.p-0010.p-msedge.net
+      > azurefd-p-fb-prod.trafficmanager.net
+      > shed.s-part-0022.p-0010.p-dc-msedge.net
+      > s-part-0022.p-0010.p-dc-msedge.net
+      = 150.171.86.22
+
+   download.microsoft.com
+      > dlc-ds-shim.trafficmanager.net
+      > fg.microsoft.map.fastly.net
+      = 199.232.210.172, 199.232.214.172
+
+   aka.ms
+      = 23.56.177.240
+
+   go.microsoft.com
+      > go.microsoft.com.edgekey.net
+      > e11290.dspg.akamaiedge.net
+      = 23.56.177.240
+
+   www.microsoft.com
+      > www.microsoft.com-c-3.edgekey.net
+      > e13678.dscb.akamaiedge.net
+      = 23.56.178.80
+
+   dp.stackhci.azure.com
+      > azurestackhci-e4b6eyaxambmdwch.z01.azurefd.net
+      > mr-z01.tm-azurefd.net
+      = 150.171.109.71
+
+   licensing.platform.edge.azure.com
+      > azs-cs-fd-a8ghh0e0hyc9fvgv.z01.azurefd.net
+      > mr-z01.tm-azurefd.net
+      = 150.171.109.117
+
+   billing.platform.edge.azure.com
+      > azs-cs-fd-a8ghh0e0hyc9fvgv.z01.azurefd.net
+      > mr-z01.tm-azurefd.net
+      = 150.171.109.71
+
+   azurestackreleases.download.prss.microsoft.com
+      > sundry-star-net-geo-nocn.trafficmanager.net
+      > download.prss.microsoft.com.akamaized.net
+      > a308.dscd.akamai.net
+      = 23.192.36.228, 23.192.36.211
+
+   hciarcvmsstorage.z13.web.core.windows.net
+      > web.mnz22prdstr15c.store.core.windows.net
+      = 20.209.40.69
+
+   settings-win.data.microsoft.com
+      > atm-settingsfe-prod-geo2.trafficmanager.net
+      > settings-prod-wus2-1-tagged.westus2.cloudapp.azure.com
+      = 20.42.179.192
+
+   azurestackhci.azurefd.net
+      > mr-azurefd.tm-azurefd.net
+      = 150.171.109.71
+
+   edgesupprd.trafficmanager.net
+      > prod.edgesup-prod.azure.com
+      > azs-rs-fd-dhfzapahgdhad0ge.b02.azurefd.net
+      > mr-b02.tm-azurefd.net
+      = 150.171.109.117
+
+   azurewatsonanalysis-prod.core.windows.net
+      > azwtraffic-prod.trafficmanager.net
+      > azw-anse-prod-v1.centralus.cloudapp.azure.com
+      = 135.233.45.216
+
+   www.msftconnecttest.com
+      > www.msftconnecttest.com.edgesuite.net
+      > a39.d.akamai.net
+      = 23.193.117.237, 23.213.40.108, 23.213.40.105
+
+   hciarcvmscontainerregistry.azurecr.io
+      > eus1.fe.azcr.io
+      > eus-acr-reg.trafficmanager.net
+      > r1029eus-az.eastus.cloudapp.azure.com
+      = 20.62.128.0
+
+   mcr.microsoft.com
+      > mcr.trafficmanager.net
+      > mcr-0001.mcr-msedge.net
+      = 150.171.70.10, 150.171.69.10
+
+   ecpacr.azurecr.io
+      > 1c87b13eef30480bb8aa59de6f06eb22.trafficmanager.net
+      > wus2-1-az.fe.azcr.io
+      > wus2-1-acr-az-reg.trafficmanager.net
+      > r1029wus2-1-az.westus2.cloudapp.azure.com
+      = 40.64.135.165
+
+   kvamanagementoperator.azurecr.io
+      > eus-3.fe.azcr.io
+      > eus-3-acr-reg.trafficmanager.net
+      > r1029eus-3-az.eastus.cloudapp.azure.com
+      = 72.152.167.210
+
+   linuxgeneva-microsoft.azurecr.io
+      > c6421fcdf1cb47f199cb2b3a24e3d7b7.trafficmanager.net
+      > eus2-1-az.fe.azcr.io
+      > eus2-1-acr-az-reg.trafficmanager.net
+      > r1029eus2-1-az.eastus2.cloudapp.azure.com
+      = 20.49.102.134
+
+   azurearcfork8s.azurecr.io
+      > eus1.fe.azcr.io
+      > eus-acr-reg.trafficmanager.net
+      > r1029eus-az.eastus.cloudapp.azure.com
+      = 20.62.128.0
+
+   azurearcfork8sdev.azurecr.io
+      > eus1.fe.azcr.io
+      > eus-acr-reg.trafficmanager.net
+      > r1029eus-az.eastus.cloudapp.azure.com
+      = 20.62.128.0
+
+   westus.data.mcr.microsoft.com
+      > mcrwusdata.trafficmanager.net
+      > mcr-0001.mcr-msedge.net
+      = 150.171.70.10, 150.171.69.10
+
+   eastus.data.mcr.microsoft.com
+      > mcreusdata.trafficmanager.net
+      > mcr-0001.mcr-msedge.net
+      = 150.171.69.10, 150.171.70.10
+
+   northeurope.data.mcr.microsoft.com
+      > mcrneudata.trafficmanager.net
+      > mcr-0001.mcr-msedge.net
+      = 150.171.69.10, 150.171.70.10
+
+   westeurope.data.mcr.microsoft.com
+      > mcrweudata.trafficmanager.net
+      > mcr-0001.mcr-msedge.net
+      = 150.171.69.10, 150.171.70.10
+
+   hybridaks.azurecr.io
+      > e2d2b09002c540128c5fb57a339ed21e.trafficmanager.net
+      > eus-3.fe.azcr.io
+      > eus-3-acr-reg.trafficmanager.net
+      > r1029eus-3-az.eastus.cloudapp.azure.com
+      = 72.152.167.210
+
+   aszk8snetworking.azurecr.io
+      > cus.fe.azcr.io
+      > cus-acr-reg.trafficmanager.net
+      > r1029cus-az.centralus.cloudapp.azure.com
+      = 72.152.15.29
+
+   eastus.dp.kubernetesconfiguration.azure.com
+      > eastus.privatelink.dp.kubernetesconfiguration.azure.com
+      > eastus.dp.kubernetesconfiguration.trafficmanager.net
+      > kubernetesconfiguration-azure-com.arc-0001.arc-msedge.net
+      > arc-0001.arc-msedge.net
+      = 172.202.64.10, 172.202.65.10
+
+   eastus.dp.prod.appliances.azure.com
+      > fd-eastus-prod.azurefd.net
+      > mr-azurefd.tm-azurefd.net
+      = 150.171.109.117
+
+   arcplatformcliextprod.blob.core.windows.net
+      > blob.mnz22prdstr02c.store.core.windows.net
+      = 20.209.0.229
+
+   arcplatformcliextprod.z13.web.core.windows.net
+      > web.mnz22prdstr02c.store.core.windows.net
+      = 20.209.0.236
+
+   msk8s.api.cdp.microsoft.com
+      > api.cdp.microsoft.com
+      > glb.api.prod.dcat.dsp.trafficmanager.net
+      = 74.144.88.1
+
+   msk8s.sb.tlu.dl.delivery.mp.microsoft.com
+      > star.sb.tlu.dl.delivery.mp.microsoft.com.delivery.microsoft.com
+      > cdp-f-ssl-tlu-net.trafficmanager.net
+      > fg.microsoft.map.fastly.net
+      = 199.232.210.172, 199.232.214.172
+
+   packages.microsoft.com
+      > pmc-prod-afd-endpoint-evdhh8f8byhsezfp.b01.azurefd.net
+      > azurefd-critical-t-prod-stage2.trafficmanager.net
+      > shed.dual-low.part-0013.t-0009.t-msedge.net
+      > azurefd-t-fb-prod.trafficmanager.net
+      > dual.part-0013.t-0009.fb-t-msedge.net
+      > part-0013.t-0009.fb-t-msedge.net
+      = 13.107.253.41, 13.107.226.41
+
+   hybridaksstorage.z13.web.core.windows.net
+      > web.blz22prdstr29a.store.core.windows.net
+      = 20.60.2.33
+
+   fe3cr.delivery.mp.microsoft.com
+      > fe3.delivery.mp.microsoft.com
+      > glb.cws.prod.dcat.dsp.trafficmanager.net
+      = 74.179.77.164
+
+   geo.prod.do.dsp.mp.microsoft.com
+      > geo.prod.do.dsp.trafficmanager.net
+      > array611.prod.do.dsp.mp.microsoft.com
+      = 72.145.35.106
+
+   k8connecthelm.azureedge.net
+      > k8connecthelm.afd.azureedge.net
+      > mr-afd-azuredge.tm-azurefd.net
+      = 150.171.109.67
+
+   k8sconnectcsp.azureedge.net
+      > k8sconnectcsp.afd.azureedge.net
+      > mr-afd-azuredge.tm-azurefd.net
+      = 150.171.109.71
+
+   eastus.obo.arc.azure.com
+      > eastus.privatelink.obo.arc.azure.com
+      > k8connectatmeu-obo.trafficmanager.net
+      > arc-public-prod-bl-1-ip.eastus.cloudapp.azure.com
+      = 172.172.252.66
+
+   eastus.service.waconazure.com
+      > tmus.waconazure.com
+      > traf-wac-us.trafficmanager.net
+      = 20.62.128.152
+
+   gcs.prod.monitoring.core.windows.net
+      > warmpath-prod-nested.trafficmanager.net
+      = 52.179.200.137
+
+   global.prod.microsoftmetrics.com
+      > azglobal.prod.microsoftmetrics.com
+      > azglobal.prod.msftmetrics.trafficmanager.net
+      > azglobal-red.prod.microsoftmetrics.com
+      > azglobal-red.cloudapp.net
+      = 13.90.249.229
+
+   prod5.prod.microsoftmetrics.com
+      > prod5.prod.msftmetrics.trafficmanager.net
+      > prod5-black.prod.microsoftmetrics.com
+      > prod5-black.cloudapp.net
+      = 104.42.40.28
+
+   prod5.prod.hot.ingestion.msftcloudes.com
+      > gig-hot-prod-prod5.trafficmanager.net
+      = 20.37.152.69
+
+   adhs.events.data.microsoft.com
+      > global.asimov.events.data.trafficmanager.net
+      > onedscolprdjpe51.japaneast.cloudapp.azure.com
+      = 20.89.1.10
+
+   v20.events.data.microsoft.com
+      > win-global-asimov-leafs-events-data.trafficmanager.net
+      > onedscolprdeus58.eastus.cloudapp.azure.com
+      = 74.151.238.138
+
+   qos.prod.warm.ingest.monitor.core.windows.net
+      > gig-warm-prod-qos.trafficmanager.net
+      = 104.208.170.155
+
+   eastus-shared.prod.warm.ingest.monitor.core.windows.net
+      > gig-warm-prod-shared-eastus.trafficmanager.net
+      = 48.194.2.131
+
+   westus-shared.prod.warm.ingest.monitor.core.windows.net
+      > gig-warm-prod-shared-westus.trafficmanager.net
+      = 52.190.161.112
+
+   dc.services.visualstudio.com
+      > dc.applicationinsights.microsoft.com
+      > dc.applicationinsights.azure.com
+      > global.in.ai.monitor.azure.com
+      > global.in.ai.privatelink.monitor.azure.com
+      > dc.trafficmanager.net
+      > eastus-global.in.applicationinsights.azure.com
+      > gig-ai-prod-eastus-global.trafficmanager.net
+      > gig-ai-g-prod-eastus-5-app-v4-tag.eastus.cloudapp.azure.com
+      = 52.179.73.36
+
+   crl.microsoft.com
+      > www.tm.crl.mspki.trafficmanager.net
+      > mspki-prod-afd-endpoint-cnbed2hddsgjf5ay.b02.azurefd.net
+      > mr-b02.tm-azurefd.net
+      = 150.171.109.71
+
+   oneocsp.microsoft.com
+      > oneocsp-microsoft-com.a-0003.a-msedge.net
+      > a-0003.a-msedge.net
+      = 204.79.197.203
+
+   ocsp.digicert.com
+      > ocsp.edge.digicert.com
+      > cdp1.digicert.com.akamaized.net
+      > cdp1.digicert.com.akadns.net
+      > eip-terr-na.cdp1.digicert.com.akahost.net
+      = 23.11.33.159
+
+   ocsp2.globalsign.com
+      > ocsp.globalsign.com
+      > cdn-default.globalsigncdn.com
+      > cdn.globalsigncdn.com.cdn.cloudflare.net
+      = 104.18.21.226, 104.18.20.226
+
+   ts-crl.ws.symantec.com
+      > crl-symcprod.digicert.com
+      > mpki-crl.edge.digicert.com
+      > cdp1.digicert.com.akamaized.net
+      > cdp1.digicert.com.akadns.net
+      > eip-terr-na.cdp1.digicert.com.akahost.net
+      = 23.11.33.159
+
+   ts-ocsp.ws.symantec.com
+      > mpki-ocsp.digicert.com
+      > mpki-ocsp.edge.digicert.com
+      > mpki-ocsp.digicert.com.cdn.cloudflare.net
+      = 162.159.142.9, 172.66.2.5
+
+   s.symcd.com
+      > mpki-ocsp.digicert.com
+      > mpki-ocsp.edge.digicert.com
+      > cdp1.digicert.com.akamaized.net
+      > cdp1.digicert.com.akadns.net
+      > eip-terr-na.cdp1.digicert.com.akahost.net
+      = 23.11.33.159
+
+   ocsp.globalsign.com
+      > cdn-default.globalsigncdn.com
+      > cdn.globalsigncdn.com.cdn.cloudflare.net
+      = 104.18.21.226, 104.18.20.226
+
+   crl3.digicert.com
+      > crl.edge.digicert.com
+      > cdp1.digicert.com.akamaized.net
+      > cdp1.digicert.com.akadns.net
+      > eip-terr-na.cdp1.digicert.com.akahost.net
+      = 23.11.33.159
+
+   crl4.digicert.com
+      > crl.edge.digicert.com
+      > cdp1.digicert.com.akamaized.net
+      > cdp1.digicert.com.akadns.net
+      > eip-terr-na.cdp1.digicert.com.akahost.net
+      = 23.11.33.159
+
+   ctldl.windowsupdate.com
+      > ctldl.windowsupdate.com.delivery.microsoft.com
+      > wu-b-net.trafficmanager.net
+      > bg.microsoft.map.fastly.net
+      = 199.232.210.172, 199.232.214.172
+
+   microsoft.com
+      = 150.171.109.73
+
+   time.windows.com
+      > twc.trafficmanager.net
+      = 40.119.6.228
+
+   eastus-qos.prod.warm.ingest.monitor.core.windows.net
+      > gig-warm-prod-qos-eastus.trafficmanager.net
+      = 20.62.132.88
+
+   westus-mdm.prod.hot.ingest.monitor.core.windows.net
+      > gig-hot-prod-mdm-westus-level1.trafficmanager.net
+      = 20.49.109.90
+
+   cdn.oneget.org
+      > tm-onegetcdn.trafficmanager.net
+      > cdn-oneget-heh5f9bkcccke9b6.b02.azurefd.net
+      > mr-b02.tm-azurefd.net
+      = 150.171.109.71

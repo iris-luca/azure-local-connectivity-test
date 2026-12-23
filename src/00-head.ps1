@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-  Test-AzLocalConnectivity.ps1                                                   version 1.0.0, 22 December 2026
+  Test-AzLocalConnectivity.ps1                                                   version 1.1.0, 23 December 2026
 
   WHAT IT IS FOR
   A node of Azure Local cannot be registered with Azure Arc, or its deployment stops, and the message says that a
@@ -8,14 +8,16 @@
   at which step it fails, what that means and who can solve it. It also writes the list of rules for the network team.
 
   IT CHANGES NOTHING. It installs nothing, sets nothing and sends nothing to us. It writes one folder with its report.
+  Only when you start it with -Fix, it can change the DNS settings of this node. Then it asks before each change.
 
   HOW TO START (on the node, in PowerShell as Administrator)
       powershell -ExecutionPolicy Bypass -File C:\AzLocal\Test-AzLocalConnectivity.ps1
-  It takes one to three minutes. After a repair, start it again in the same way.
+  It takes one to three minutes. After a repair, start it again in the same way. Run it on EVERY node: one node with another
+  DNS server is enough to stop the validation of the cluster.
 
   THE PARTS. Without -Part, all of them run.
       1  This node          network ports, address, gateway, the firewall of Windows, the hosts file
-      2  Names              does every DNS server of this node answer, and are the answers right?
+      2  Names (DNS)        about 90 names on every DNS server: which one fails, at which place of its way, and why?
       3  Clock              a wrong clock breaks every sign-in
       4  Proxy and TLS      is a proxy set, everywhere the same, and does it answer? Is TLS 1.2 on?
       5  Azure              about 75 addresses: name, port, proxy, encryption, certificate, answer
@@ -24,11 +26,22 @@
       8  Azure Arc          what the registration itself wrote on this node, and the check of the Arc agent
   One part alone:     ... -Part 5            Two parts:     ... -Part 2,5
 
+  WHEN NAMES FAIL (DNS). Part 2 writes three files: DNS-Names.txt is the whole list of what must be looked up, DNS-Names.csv
+  holds the answer of every DNS server, and DNS-To-Ask-For.txt is a text for your DNS team, with the reason and the repair.
+      -Part 2                                      only this test: about one minute
+      -Part 2 -DnsServer 10.0.0.1,10.0.0.2         test these DNS servers, from any Windows PC, or on the DNS server itself
+      -Part 2 -WatchMinutes 60                     look up all names twice a minute, and show only what changes
+      -Part 2 -Fix                                 repair the DNS settings of this node; it asks before each change
+      -ClusterName <name>                          the name of the new cluster: is there an old DNS entry in the way?
+      -ExtraName updates.contoso.com               look up names of your own as well
+      -NoPublicDns                                 do not compare with public DNS. Without this, 1.1.1.1 and 8.8.8.8 are asked,
+                                                   only for names of Azure that fail, never for your domain
+
   IF YOU USE ONE OF THESE, NAME IT
       -Proxy http://proxy.contoso.com:8080         test through this proxy, also when it is not set on the node yet
       -ArcGateway https://<id>.gw.arc.azure.com    you register through an Azure Arc gateway
       -KeyVault <name>  -WitnessStorage <name>     the key vault and the storage account of your deployment
-      -Domain contoso.com                          test the domain controllers too
+      -Domain contoso.com                          test the domain too: its DNS entries and its domain controllers
       -OtherNode 10.0.0.11,10.0.0.12               test the way to other nodes too
 #>
 param(
@@ -39,6 +52,12 @@ param(
     [string]$WitnessStorage = '',                  # the name, such as contosowitness
     [string]$Domain = '',                          # such as contoso.com; empty = the domain of this node, when it has one
     [string[]]$OtherNode = @(),                    # names or addresses of other nodes
+    [string[]]$DnsServer = @(),                    # addresses of DNS servers; empty = those that are set on this computer
+    [string]$ClusterName = '',                     # the name that the new cluster gets
+    [string[]]$ExtraName = @(),                    # more names to look up, such as updates.contoso.com
+    [ValidateRange(0, 1440)][int]$WatchMinutes = 0,  # part 2 goes on for so many minutes and shows what changes
+    [switch]$Fix,                                  # part 2 repairs the DNS settings of this node; it asks before each change
+    [switch]$NoPublicDns,                          # part 2 does not compare with public DNS
     [string]$Folder = 'C:\AzLocal\Connectivity',   # every run writes a folder of its own in here
     [ValidateRange(3, 60)][int]$TimeoutSeconds = 10  # how long one step may take before it counts as failed
 )
@@ -54,9 +73,16 @@ if ("$($ExecutionContext.SessionState.LanguageMode)" -ne 'FullLanguage') {
 }
 $ErrorActionPreference = 'Stop'
 $Quiet = @{ ErrorAction = 'SilentlyContinue' }     # for reads that may find nothing
-# Started with "powershell -File", a list such as 2,5 arrives as one text. So every list is taken apart here.
+$Unknown = "$(@($args)[0])"                        # a parameter that this script does not have: PowerShell itself says nothing
+# Started with "powershell -File", a list such as 2,5 arrives as one text. So every list is taken apart here. With a space after the
+# comma, the rest of the list lands in another parameter: the comma at the end of a part gives that away.
+$Loose = @(@($Part) + $OtherNode + $DnsServer + $ExtraName + $Proxy | Where-Object { "$_" -match '^\s*,|,\s*$' }).Count
 $OtherNode = @($OtherNode -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $Chosen = @($Part -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Sort-Object -Unique)
+$DnsServer = @($DnsServer -split '[,; ]+' | Where-Object { $_ } | Select-Object -Unique)
+$ExtraName = @($ExtraName -split '[,; ]+' | Where-Object { $_ } | ForEach-Object { ($_ -replace '^\w+://' -split '[/:]')[0].TrimEnd('.').ToLowerInvariant() })
+$ClusterName = ($ClusterName.Trim() -split '\.')[0]
+$Domain = $Domain.Trim().Trim('.')
 $KeyVault = ($KeyVault -replace '^https?://' -split '[./]')[0]              # the whole address is fine too
 $WitnessStorage = ($WitnessStorage -replace '^https?://' -split '[./]')[0]
 $Region = 'eastus'
@@ -81,6 +107,10 @@ function Write-Marked([string]$Mark, [string]$Text, [string]$Color) {
         $Mark = ' ' * $Mark.Length
     }
     Write-Host "  $Mark$Text" @look
+}
+function Get-Many([int]$Count, [string]$Word) { return "$Count $Word$(if ($Count -ne 1) { 's' })" }
+function Get-Some([string[]]$List, [int]$Show = 4) {
+    return "$(@($List | Select-Object -First $Show) -join ', ')$(if ($List.Count -gt $Show) { ' and more' })"
 }
 function Write-Head([string]$Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan }
 function Write-Say([string]$Text) { Write-Marked '' $Text }
